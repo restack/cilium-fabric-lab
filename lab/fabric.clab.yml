@@ -97,6 +97,25 @@ topology:
         - configs/border/frr.conf:/etc/frr/frr.conf
         - configs/common/daemons:/etc/frr/daemons:ro
         - configs/common/vtysh.conf:/etc/frr/vtysh.conf:ro
+    c0-cp:
+      kind: linux
+      image: rancher/k3s:v1.36.7-k3s1
+      mgmt-ipv4: 192.168.200.121
+      group: c0
+      labels:
+        fabric.lab/role: k8s-server
+        fabric.lab/cluster: c0
+      entrypoint: /clab/node-init.sh
+      cmd: server
+      env:
+        K3S_TOKEN: ${FABRIC_K3S_TOKEN:=fabric-lab-insecure-token}
+        PRV_ADDR: 10.89.0.11/24
+        PRV_GW: 10.89.0.1
+        PRV_ROUTES: "10.64.0.0/10"
+      binds:
+        - scripts/node-init.sh:/clab/node-init.sh:ro
+        - configs/c0-cp/config.yaml:/etc/rancher/k3s/config.yaml:ro
+        - /lib/modules:/lib/modules:ro
     c1-cp:
       kind: linux
       image: rancher/k3s:v1.36.7-k3s1
@@ -282,6 +301,8 @@ topology:
       mtu: 9216
     - endpoints: ["border:eth2", "spine2:eth4"]
       mtu: 9216
+    - endpoints: ["c0-cp:prv0", "border:eth21"]
+      mtu: 9000
     - endpoints: ["c1-cp:pub0", "leaf1:eth11"]
       mtu: 9000
     - endpoints: ["c1-cp:prv0", "leaf1:eth21"]
@@ -308,5 +329,5 @@ topology:
       mtu: 9000
     - endpoints: ["client:eth1", "border:eth11"]
       mtu: 9000
-    - endpoints: ["ops:eth1", "border:eth21"]
+    - endpoints: ["ops:eth1", "border:eth22"]
       mtu: 9000

@@ -23,11 +23,11 @@ ROOT = Path(__file__).resolve().parents[2]
 STACKS = ROOT / "platform" / "stacks"
 
 
-def cluster_globals(cluster: str) -> dict[str, str]:
+def cluster_entry(cluster: str) -> dict[str, Any]:
     data = yaml.safe_load((ROOT / "platform" / "gitops" / "clusters.yaml").read_text())
     for entry in data["clusters"]:
         if entry["name"] == cluster:
-            return {str(k): str(v) for k, v in entry["globals"].items()}
+            return entry
     raise SystemExit(f"unknown cluster {cluster}")
 
 
@@ -80,13 +80,14 @@ def render_app(app: dict[str, Any], params: dict[str, str]) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cluster")
-    parser.add_argument("--overlay", action="append", default=None, help="shared overlays (default: mesh)")
+    parser.add_argument("--overlay", action="append", default=[], help="extra overlays, e.g. disabled")
     parser.add_argument("--app", action="append", help="only render these app names")
     parser.add_argument("--list", action="store_true", help="list apps instead of rendering")
     args = parser.parse_args()
 
-    params = cluster_globals(args.cluster)
-    for path in app_files(args.cluster, args.overlay or ["mesh"]):
+    entry = cluster_entry(args.cluster)
+    params = {str(k): str(v) for k, v in entry["globals"].items()}
+    for path in app_files(args.cluster, entry["overlays"] + args.overlay):
         for app in yaml.safe_load(path.read_text()).get("apps", []):
             if args.app and app["name"] not in args.app:
                 continue

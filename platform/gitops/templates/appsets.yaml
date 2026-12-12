@@ -1,7 +1,8 @@
 {{- /*
-One ApplicationSet per cluster. Each scans
-  platform/stacks/<stack>/overlays/<shared overlay>/<app>.yaml  (every cluster)
-  platform/stacks/<stack>/overlays/<cluster>/<app>.yaml         (this cluster only)
+One ApplicationSet per cluster. Each scans the cluster's overlays from
+clusters.yaml ("all" everywhere, "mesh" on workload clusters) plus its own:
+  platform/stacks/<stack>/overlays/<overlay>/<app>.yaml
+  platform/stacks/<stack>/overlays/<cluster>/<app>.yaml
 and turns every `apps:` entry into an Application named <app>-<cluster>.
 App files may contain @@key@@ tokens; they are replaced with the cluster's
 `globals` (see clusters.yaml), so one file can carry per-cluster facts such
@@ -28,7 +29,7 @@ spec:
               repoURL: {{ $.Values.repository }}
               revision: {{ $.Values.revision }}
               files:
-{{- range $.Values.sharedOverlays }}
+{{- range $cluster.overlays }}
                 - path: platform/stacks/*/overlays/{{ . }}/*.yaml
 {{- end }}
                 - path: platform/stacks/*/overlays/{{ $cluster.name }}/*.yaml

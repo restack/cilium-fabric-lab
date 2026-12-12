@@ -185,19 +185,36 @@ resources and Argo CD cluster facts. A prefix, ASN or rack change cannot drift
 between the network team's config and the cluster's BGP config.
 
 ### 21. Observability across the fabric - done
-vmagent in every cluster remote-writes to VictoriaMetrics on the hub over the
-internal LB IP; Grafana loads the dashboards shipped with the Cilium chart.
+vmagent in every cluster remote-writes to VictoriaMetrics on the management
+cluster (`c0`) over its internal LB IP; Grafana loads the dashboards shipped with the Cilium chart.
 Alert on `cilium_drop_count_total`, `cilium_bpf_map_pressure`,
 `cilium_bgp_*` session state and Envoy upstream errors.
 
-### 22. Tetragon - option (opt-in overlay)
+### 22. Dedicated management cluster - done
+Argo CD, VictoriaMetrics and Grafana run on `c0`, a small cluster that hosts no
+workloads, sits in the ops zone on VRF private only (no public NIC) and is not
+a ClusterMesh member:
+
+- workload clusters stay identical (no "special" cluster to upgrade carefully)
+- the cluster that holds admin credentials for every other cluster is not
+  reachable from the internet and runs no tenant code
+- losing `c0` stops deployments and central metrics, never user traffic or
+  cross-cluster traffic (verified: [05-verification.md](05-verification.md))
+- `c0` is upgraded and recovered on its own schedule
+
+For hundreds of clusters, switch to pull-based agents (argocd-agent, Rancher
+Fleet, Open Cluster Management) so the hub needs neither spoke credentials nor
+a network path to spoke API servers. See the failure-domain table in
+[01-architecture.md](01-architecture.md#planes-and-failure-domains).
+
+### 23. Tetragon - option (opt-in overlay)
 `platform/stacks/03-security/overlays/disabled/tetragon.yaml` ships Tetragon
 1.8 with two TracingPolicies (writes to credentials/K3s state; TCP connects
-leaving the private space). Move it to `overlays/mesh` to enable.
+leaving the private space). Move it to `overlays/all` to enable.
 
 ## Lab-only findings
 
-### 23. Nested Cilium needs the node cgroup - done
+### 24. Nested Cilium needs the node cgroup - done
 With nodes as containers, cilium-agent auto-mounted cgroup2 inside its own
 cgroup namespace and attached socket-LB to its own container cgroup. Pods then
 sent ClusterIP traffic untranslated out of the node. Fix (as on kind):

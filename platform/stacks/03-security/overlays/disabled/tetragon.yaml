@@ -1,7 +1,7 @@
 # Optional runtime security (eBPF process/file/network observability).
 # Disabled by default; to enable on every cluster:
 #   git mv platform/stacks/03-security/overlays/disabled/tetragon.yaml \
-#          platform/stacks/03-security/overlays/mesh/tetragon.yaml
+#          platform/stacks/03-security/overlays/all/tetragon.yaml
 apps:
   - name: tetragon
     namespace: kube-system

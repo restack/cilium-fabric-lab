@@ -13,11 +13,11 @@ Step by step (what `just up` runs):
 | Step | Command | Result |
 |------|---------|--------|
 | 0 | `just lab gen` | Re-render generated files after editing `lab/plan.yaml` |
-| 1 | `just lab up` | Fabric + K3s nodes; kubeconfig in `.kube/config` (contexts `fabric-c1`, `fabric-c2`) |
+| 1 | `just lab up` | Fabric + K3s nodes; kubeconfig in `.kube/config` (contexts `fabric-c0`, `fabric-c1`, `fabric-c2`) |
 | 2 | `just bootstrap ca` | Shared mesh CA in `bootstrap/secrets/` (git-ignored) |
-| 3 | `just bootstrap sync c1` / `c2` | Cilium, cilium-fabric (BGP + LB IPAM), Argo CD on the hub |
+| 3 | `just bootstrap sync c0` / `c1` / `c2` | Cilium, cilium-fabric (BGP + LB IPAM); Argo CD on `c0` (synced first) |
 | 4 | `just platform publish` | Working tree -> in-fabric Git (`http://192.168.200.30:23232`) |
-| 5 | `just platform register` | Spoke clusters -> hub Argo CD (cluster Secrets) |
+| 5 | `just platform register` | `c1`, `c2` -> Argo CD on `c0` (cluster Secrets) |
 | 6 | `just platform root` | Root Application; Argo CD adopts Cilium and deploys the rest |
 
 ## Day-2: change Cilium
@@ -53,6 +53,15 @@ it rack by rack. Advertisement and pool changes do not reset sessions.
 Graceful restart time: `cilium.bgpGracefulRestartSeconds` in `lab/plan.yaml`
 (trade-off measured in [05-verification.md](05-verification.md)).
 
+## When the management cluster is down
+
+Nothing user-facing stops: workloads, Gateways, BGP and ClusterMesh do not
+depend on `c0`. Only deployments, drift repair and central metrics pause.
+Fix or rebuild `c0` (`just bootstrap sync c0`, `just platform register`,
+`just platform root`); Argo CD re-adopts the existing releases without
+touching running workloads. If a change cannot wait, use Helmfile directly
+against the workload cluster (break-glass below).
+
 ## Break-glass (Argo CD unavailable or a bad Cilium change)
 
 Node and API reachability do not depend on Cilium: node IPs sit on the
@@ -60,7 +69,7 @@ private segment and every node has a static route over the fabric.
 
 ```bash
 # stop Argo CD from re-applying the bad revision
-kubectl --context fabric-c1 -n argocd patch application cilium-c1 --type merge \
+kubectl --context fabric-c0 -n argocd patch application cilium-c1 --type merge \
   -p '{"spec":{"syncPolicy":{"automated":null}}}'
 # re-apply known-good values directly
 just bootstrap sync-for c1 cilium
@@ -80,7 +89,7 @@ a node to an existing rack needs no switch change.
 
 ```bash
 git mv platform/stacks/03-security/overlays/disabled/tetragon.yaml \
-       platform/stacks/03-security/overlays/mesh/tetragon.yaml
+       platform/stacks/03-security/overlays/all/tetragon.yaml
 just platform publish
 kubectl --context fabric-c1 -n kube-system logs ds/tetragon -c export-stdout -f
 ```
@@ -91,9 +100,9 @@ kubectl --context fabric-c1 -n kube-system logs ds/tetragon -c export-stdout -f
 |------|------|-----|
 | Apps (edge Gateway) | `client` | `just lab curl 198.19.1.10 podinfo.fabric.lab` |
 | Hubble UI | `ops` | `docker exec clab-fabric-ops curl -H 'Host: hubble-c1.ops.fabric.lab' http://10.90.1.20/` |
-| Argo CD UI | host | `kubectl --context fabric-c1 -n argocd port-forward svc/argocd-server 8080:80` |
+| Argo CD UI | `ops` / host | `curl -H 'Host: argocd.ops.fabric.lab' http://10.90.3.20/` from `ops`, or `kubectl --context fabric-c0 -n argocd port-forward svc/argocd-server 8080:80` |
 | Argo CD password | host | `just bootstrap argocd-password` |
-| Grafana | host | `kubectl --context fabric-c1 -n monitoring port-forward svc/grafana 3000:80` |
+| Grafana | `ops` / host | `curl -H 'Host: grafana.ops.fabric.lab' http://10.90.3.20/` from `ops`, or `kubectl --context fabric-c0 -n monitoring port-forward svc/grafana 3000:80` |
 
 ## Troubleshooting
 

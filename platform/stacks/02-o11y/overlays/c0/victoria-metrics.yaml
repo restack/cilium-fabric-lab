@@ -1,5 +1,5 @@
-# Central metrics store on the hub. Exposed on the internal LB pool so every
-# cluster's vmagent remote-writes over the private VRF (never the public one).
+# Central metrics store on the management cluster. Exposed on the internal LB
+# pool so every cluster's vmagent remote-writes over the private VRF.
 apps:
   - name: victoria-metrics
     namespace: monitoring

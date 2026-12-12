@@ -1,5 +1,5 @@
 # Per-cluster scraper (Cilium agent/operator, Hubble, Envoy, kube) that
-# remote-writes to the hub with a cluster label.
+# remote-writes to the management cluster with a cluster label.
 apps:
   - name: vmagent
     namespace: monitoring

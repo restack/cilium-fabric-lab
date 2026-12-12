@@ -15,12 +15,15 @@ default:
     echo ""
     just --list --list-submodules
 
-# Full lab from scratch
+# Full lab from scratch (the hub is listed first in the plan and synced first)
 up:
+    #!/usr/bin/env bash
+    set -euo pipefail
     just lab up
     just bootstrap ca
-    just bootstrap sync c1
-    just bootstrap sync c2
+    for c in $(python3 -c 'import yaml; [print(c["name"]) for c in yaml.safe_load(open("lab/plan.yaml"))["clusters"]]'); do
+      just bootstrap sync "$c"
+    done
     just platform publish
     just platform register
     just platform root

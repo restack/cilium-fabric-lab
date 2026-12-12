@@ -1,9 +1,10 @@
 # Cilium Fabric Lab
 
 BGP-routed, multi-cluster Kubernetes on an emulated bare-metal IDC:
-an FRR EVPN/VXLAN leaf-spine fabric, two K3s clusters whose nodes peer with
-their rack leaf, Cilium 1.20 (native routing, netkit, BGP v2, ClusterMesh),
-Envoy Gateway for Gateway API, and Argo CD taking over everything after day 0.
+an FRR EVPN/VXLAN leaf-spine fabric, two K3s workload clusters whose nodes peer
+with their rack leaf, Cilium 1.20 (native routing, netkit, BGP v2, ClusterMesh),
+Envoy Gateway for Gateway API, and a separate management cluster whose Argo CD
+takes over everything after day 0.
 
 Goals and constraints: [docs/00-design-goals.md](docs/00-design-goals.md).
 Diagrams: [docs/01-architecture.md](docs/01-architecture.md) (interactive: `docs/architecture.html`).
@@ -16,8 +17,9 @@ Helmfile bootstrap, then Argo CD app-of-apps over `platform/stacks/*/overlays/*`
    leaf1   leaf2   leaf3   border      VTEPs, VRF public (L3VNI 50001)
    rack1   rack2   rack3    edge             VRF private (L3VNI 50002)
    │  │    │  │    │  │     │  │
- c1-cp c1-w1 c1-w2 c2-w2 c2-cp c2-w1  client  ops
- └─ c1 (AS 64601) ┘ └─ c2 (AS 64602) ┘ (internet) (operators)
+c1-cp c1-w1 c1-w2 c2-w2 c2-cp c2-w1  client  ops c0-cp
+ └─ c1 (AS 64601) ┘ └─ c2 (AS 64602) ┘ (internet) └ ops zone ┘
+   workload clusters, ClusterMesh        c0 = management (Argo CD, metrics)
 
  node: pub0 -> VRF public   (LB IPs only)          = "bond0"
        prv0 -> VRF private  (node IP, PodCIDRs)    = "bond1"
@@ -35,7 +37,7 @@ just down
 ```
 
 ```bash
-export KUBECONFIG=$PWD/.kube/config      # contexts: fabric-c1, fabric-c2
+export KUBECONFIG=$PWD/.kube/config      # contexts: fabric-c0, fabric-c1, fabric-c2
 just lab vtysh border "show ip route vrf public"
 just lab curl 198.19.1.10 podinfo.fabric.lab
 just bootstrap bgp c1
@@ -52,8 +54,8 @@ lab/                    Phase 0 - emulated IDC (containerlab)
 bootstrap/              Phase 1 - Helmfile per cluster (helmfile -e c1|c2)
   releases/cilium       Cilium values shared with Argo CD
   releases/cilium-fabric BGP peers/advertisements + LB IP pools (bedag/raw)
-  releases/argocd       hub Argo CD
-platform/               Phase 2 - Argo CD hub-and-spoke
+  releases/argocd       Argo CD on the management cluster (c0)
+platform/               Phase 2 - Argo CD on c0 manages every cluster
   gitops/               one ApplicationSet per cluster, @@token@@ globals
   stacks/00-core        Cilium (adopted), Envoy Gateway, Gateways
   stacks/02-o11y        VictoriaMetrics, Grafana, vmagent, Hubble UI route

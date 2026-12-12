@@ -1,6 +1,3 @@
-# Cluster list, repository and revision come from clusters.yaml (generated
-# from lab/plan.yaml). Overlays applied to every cluster:
-sharedOverlays:
-  - mesh
-
+# Cluster list, overlays, repository and revision come from clusters.yaml
+# (generated from lab/plan.yaml).
 project: fabric

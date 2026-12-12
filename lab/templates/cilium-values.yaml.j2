@@ -19,6 +19,13 @@ ipam:
 
 loadBalancer:
   acceleration: {{ cilium.xdpAcceleration }}
+{% if not c.hasPublic %}
+
+# No north-south NIC on this cluster's nodes (management cluster).
+devices:
+  - eth0
+  - prv0
+{% endif %}
 
 encryption:
   enabled: {{ cilium.wireguard | lower }}
@@ -40,6 +47,7 @@ bandwidthManager:
   bbr: false
 {% endif %}
 
+{% if c.mesh %}
 clustermesh:
   apiserver:
     service:
@@ -54,3 +62,10 @@ clustermesh:
         ips:
           - {{ p.ip }}
 {% endfor %}
+{% else %}
+# Not a ClusterMesh member: no clustermesh-apiserver, no remote state.
+clustermesh:
+  useAPIServer: false
+  config:
+    enabled: false
+{% endif %}

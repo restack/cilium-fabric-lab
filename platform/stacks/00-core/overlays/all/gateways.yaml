@@ -1,6 +1,6 @@
-# Two Gateways per cluster, one per VRF:
-#   edge -> public pool, advertised to VRF public  (users)
+# Shared Envoy Gateway setup for every cluster plus the ops Gateway:
 #   ops  -> internal pool, advertised to VRF private (operators)
+# The public edge Gateway exists only on workload clusters (overlays/mesh).
 # Envoy Gateway copies spec.infrastructure labels/annotations onto the proxy
 # Service; that is what LB IPAM and the BGP advertisements select on.
 apps:
@@ -73,27 +73,6 @@ apps:
                   kind: EnvoyProxy
                   name: fabric
                   namespace: infra
-
-            - apiVersion: gateway.networking.k8s.io/v1
-              kind: Gateway
-              metadata:
-                name: edge
-                namespace: infra
-              spec:
-                gatewayClassName: eg
-                infrastructure:
-                  labels:
-                    bgp.fabric.lab/exposure: public
-                  annotations:
-                    lbipam.cilium.io/ips: "@@gatewayIPs.edge@@"
-                listeners:
-                  - name: http
-                    protocol: HTTP
-                    port: 80
-                    hostname: "*.fabric.lab"
-                    allowedRoutes:
-                      namespaces:
-                        from: All
 
             - apiVersion: gateway.networking.k8s.io/v1
               kind: Gateway

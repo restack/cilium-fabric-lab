@@ -8,13 +8,17 @@ platform/stacks/{NN}-{category}/overlays/{overlay}/{app}.yaml
 
 | Overlay | Deployed to |
 |---------|-------------|
-| `mesh` | every cluster |
-| `c1`, `c2`, ... | that cluster only |
+| `all` | every cluster, including the management cluster `c0` |
+| `mesh` | workload clusters (ClusterMesh members: `c1`, `c2`) |
+| `c0`, `c1`, `c2`, ... | that cluster only (`c0`: Argo CD route, metrics, Grafana) |
 | `disabled` | nowhere (kept for reference / opt-in) |
+
+Which overlays a cluster gets comes from `platform/gitops/clusters.yaml`
+(generated from the cluster's `role` in `lab/plan.yaml`).
 
 Stacks: `00-core` (CNI, gateways), `02-o11y`, `03-security`, `05-workloads`.
 
-The hub Argo CD renders one ApplicationSet per cluster
+The Argo CD on `c0` renders one ApplicationSet per cluster
 (`platform/gitops/templates/appsets.yaml`); each entry becomes an Application
 named `<app>-<cluster>`.
 
@@ -46,9 +50,9 @@ the cluster's `globals` from `platform/gitops/clusters.yaml`:
 | Token | Example (c1) |
 |-------|--------------|
 | `@@cluster@@` | `c1` |
-| `@@gatewayIPs.edge@@` | `198.19.1.10` |
+| `@@gatewayIPs.edge@@` | `198.19.1.10` (workload clusters only - keep edge apps in `mesh`) |
 | `@@gatewayIPs.ops@@` | `10.90.1.20` |
-| `@@metricsIP@@` | `10.90.1.30` |
+| `@@metricsIP@@` | `10.90.3.30` (on `c0`) |
 
 Add new globals in `lab/plan.yaml` + `lab/templates/gitops-clusters.yaml.j2`.
 

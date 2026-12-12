@@ -1,30 +1,59 @@
 # Verification Results
 
-Run on 2026-12-12 against a lab built from scratch with `just up`.
+Run on 2026-12-12 against a lab built from scratch with `just up` (management
+cluster `c0` + workload clusters `c1`, `c2`).
 Host: Intel Core Ultra 9 285K, 128 GB, Ubuntu 24.04, kernel 7.0.0-44, Docker 29.9,
-containerlab 0.78. Reproduce with `just verify` (`--quick` skips the failover test).
+containerlab 0.78. Reproduce with `just verify` (`--quick` skips the resilience
+and failover tests).
 
-## `just verify` - 41 passed, 0 failed
+## `just verify` - 59 passed, 0 failed
 
 | Area | Check | Result |
 |------|-------|--------|
 | Fabric | Underlay + EVPN sessions on 6 routers | all Established (spines 4/4, leaves 2/2) |
-| Fabric | Server sessions per VRF (dynamic neighbors) | 12/12 (2 nodes x 2 VRFs x 3 racks) |
-| Clusters | Nodes Ready, `cilium status`, ClusterMesh | c1 3/3, c2 3/3; mesh connected both ways |
-| Datapath | `cilium-dbg status` | `Device Mode: netkit`, `Routing: Network Native, Host BPF` |
+| Fabric | Server sessions per VRF (dynamic neighbors) | 13/13 (workload racks on both VRFs, `c0` on border/private only) |
+| Clusters | Nodes Ready, `cilium status` | c0 1/1, c1 3/3, c2 3/3 |
+| Clusters | ClusterMesh | c1 <-> c2 connected; c0 has no `clustermesh-apiserver` |
+| Datapath | `cilium-dbg status` | `Device Mode: netkit`, `Routing: Network Native, Host BPF` (all clusters) |
 | Separation | VRF public contains `10/8` prefixes | 0 |
 | Separation | VRF private contains public LB prefixes | 0 |
-| Separation | Every node PodCIDR present in VRF private | yes (both clusters) |
+| Separation | Every node PodCIDR present in VRF private | yes (c0, c1, c2) |
 | ETP=Local | Border next hops for `demo/echo` LB IP | exactly the leaves whose nodes run echo pods |
 | North-south | `GET /clientip` from `client` | `203.0.113.10:<port>` (no SNAT) |
-| North-south | Edge Gateway -> HTTPRoute -> podinfo | 200 on both clusters |
-| Isolation | client -> pod IP, client -> ops Gateway | blocked |
-| Isolation | ops host -> Hubble UI (both), Argo CD UI | 200 |
-| GitOps | Applications on the hub | 21/21 Synced/Healthy, incl. `cilium-c1`, `cilium-c2` |
+| North-south | Edge Gateway -> HTTPRoute -> podinfo | 200 on c1 and c2 |
+| Isolation | client -> pod IP, -> `c0` API (10.89.0.11:6443), -> every ops Gateway | blocked |
+| Isolation | ops host -> Hubble UI (c0, c1, c2), Argo CD and Grafana on c0 | 200 |
+| GitOps | Applications on `c0` | 29/29 Synced/Healthy, incl. `cilium-c0/c1/c2` |
+| GitOps | Workload namespaces on `c0` | none |
 | ClusterMesh | 30 requests from c1 to global `podinfo` | 15 c1 / 15 c2 |
 | ClusterMesh | Same, with c1 backends unready | 30/30 served by c2 |
 | Hubble | `hubble observe` | flows returned |
+| Resilience | `c0` paused, then c2's `clustermesh-apiserver` stopped | see below |
 | Failover | Public uplink of an edge-proxy node down | see below |
+
+## Resilience: management cluster and ClusterMesh API down
+
+`docker pause` on `c0-cp` (Argo CD, VictoriaMetrics, Grafana frozen), then
+`clustermesh-apiserver` in c2 scaled to zero (pod and endpoints gone):
+
+| While | Check | Result |
+|-------|-------|--------|
+| `c0` down | External client -> edge Gateways of c1 and c2 | both 200 |
+| `c0` down | c1 -> global service | spread over c1 and c2 |
+| `c0` down + c2 mesh API down | c1 -> global service with c1 backends unready | 30/30 served by c2 |
+| `c0` down + c2 mesh API down for 3+ min | c1 -> global service | 15 c1 / 15 c2 |
+| after restore | Argo CD applications, ClusterMesh | all Synced/Healthy again; c1 <-> c2 reconnected |
+
+Notes:
+
+- The management plane is not on any traffic path, so losing it only pauses
+  deployments, drift repair and central metrics.
+- c1's KVStoreMesh kept reporting c2 as connected for over two minutes after
+  c2's API pod disappeared: a deleted pod sends no FIN, so the loss is only
+  detected when the etcd session times out. During that time (and after it,
+  since `clustermesh.cacheTTL` is `0s`, i.e. never revoked) c1 keeps using the
+  last known c2 endpoints. What stops is propagation of *changes* in c2 (new
+  pods, scaled services) until the API is back.
 
 ## Failover: one node loses its public uplink
 
@@ -33,14 +62,15 @@ containerlab 0.78. Reproduce with `just verify` (`--quick` skips the failover te
 
 | BGP graceful restart | Failed new connections | Last failure after link down |
 |----------------------|------------------------|------------------------------|
-| 15 s (default) | 18-20% | 21.2-22.9 s |
+| 15 s (default) | 18-29% | 21.2-23.8 s |
 | off | 5-8% | 7.8-8.6 s |
 
 - With GR off the outage is the hold time (9 s): the leaf only notices when
   keepalives stop, because the rack segment (bridge) stays up.
 - With GR on the leaf keeps the stale route for another `restartTimeSeconds`.
 - Only the share of flows hashed to the failed node is affected (two proxies,
-  so about half of the new connections during the window).
+  so about half of the new connections during the window). The share varies
+  with how the fabric hashes flows across leaves (one or two proxies per leaf).
 
 ## Changing a BGP peer config through Git
 

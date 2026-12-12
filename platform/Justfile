@@ -19,7 +19,7 @@ validate:
     set -euo pipefail
     helm template fabric-platform gitops -f gitops/values.yaml -f gitops/clusters.yaml >/dev/null
     for c in $(python3 -c 'import yaml; [print(c["name"]) for c in yaml.safe_load(open("gitops/clusters.yaml"))["clusters"]]'); do
-      n=$(python3 hacks/render.py "$c" --overlay mesh --overlay disabled | grep -c '^kind:')
+      n=$(python3 hacks/render.py "$c" --overlay disabled | grep -c '^kind:')
       echo "$c: ${n} objects rendered"
     done
 

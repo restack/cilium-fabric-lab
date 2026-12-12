@@ -42,9 +42,11 @@ topology:
       cmd: {{ n.role }}
       env:
         K3S_TOKEN: ${FABRIC_K3S_TOKEN:=fabric-lab-insecure-token}
+{% if n.public %}
         PUB_ADDR: {{ n.public.address }}
         PUB_GW: {{ n.public.gateway }}
         PUB_ROUTES: "{{ serverRoutes.public | join(' ') }}"
+{% endif %}
         PRV_ADDR: {{ n.private.address }}
         PRV_GW: {{ n.private.gateway }}
         PRV_ROUTES: "{{ serverRoutes.private | join(' ') }}"

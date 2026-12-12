@@ -35,7 +35,7 @@ VIEWS = [
 
 # Page rules that apply to the diagrams; animation and UI chrome are dropped.
 SVG_STYLE = """
-:root { --c-pub: #2563eb; --c-prv: #0d9488; --c-c1: #d97706; --c-c2: #7c3aed; --c-bad: #dc2626; }
+:root { --c-pub: #2563eb; --c-prv: #0d9488; --c-c1: #d97706; --c-c2: #7c3aed; --c-c0: #e11d48; --c-bad: #dc2626; }
 text { font-family: system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
 .box { fill: #fff; stroke: #d4d4d4; stroke-width: 1.2; }
 .t { fill: #171717; font-weight: 600; font-size: 13px; }
@@ -53,6 +53,7 @@ text { font-family: system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans
 .ip-prv { fill: var(--c-prv); }
 .n-c1 { stroke: var(--c-c1); stroke-width: 2.2; }
 .n-c2 { stroke: var(--c-c2); stroke-width: 2.2; }
+.n-c0 { stroke: var(--c-c0); stroke-width: 2.2; }
 .n-host { stroke-dasharray: 4 3; }
 svg.focus .base { opacity: .35; }
 .flow { fill: none; stroke-width: 3.6; stroke-linecap: round; stroke-dasharray: 9 6; }

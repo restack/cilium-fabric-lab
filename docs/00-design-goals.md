@@ -35,7 +35,8 @@ the evidence.
 | External traffic | `externalTrafficPolicy: Local` where possible: no extra hop, no SNAT, client IP kept |
 | Pod routing | Native routing, no Cilium tunnel, `autoDirectNodeRoutes: false`, PodCIDRs over BGP |
 | Pod devices | netkit |
-| Multi-cluster | ClusterMesh, mTLS on the control plane |
+| Multi-cluster | ClusterMesh (full mesh) between workload clusters, mTLS on the control plane |
+| Management | Dedicated management cluster for Argo CD and metrics, outside the mesh and the public network |
 | Observability | Hubble, metrics + dashboards for Cilium, BGP and Envoy |
 | Later | IPv6 dual-stack, runtime security (Tetragon, opt-in) |
 

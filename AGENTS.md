@@ -22,8 +22,9 @@
 0. **Lab** (`lab/`): containerlab topology rendered from `lab/plan.yaml`
 1. **Bootstrap** (`bootstrap/`): Helmfile per cluster - Cilium, fabric BGP
    resources, Argo CD hub. Everything Argo CD itself depends on.
-2. **Platform** (`platform/`): Argo CD hub on c1, one ApplicationSet per cluster;
-   adopts Cilium and runs gateways, observability, workloads.
+2. **Platform** (`platform/`): Argo CD on the management cluster `c0`, one
+   ApplicationSet per cluster; adopts Cilium and runs gateways, observability,
+   workloads. `c1`/`c2` are workload clusters in a ClusterMesh; `c0` is not.
 
 ## Directory Structure
 
@@ -42,7 +43,7 @@ just up / just down / just verify [--quick]
 just lab gen | check | up | vtysh <router> "<cmd>" | netshoot <node> | curl <ip> <host>
 just bootstrap sync <cluster> | diff <cluster> | bgp <cluster> | mesh <cluster>
 just platform render <cluster> | validate | publish | register | root | apps
-export KUBECONFIG=$PWD/.kube/config   # contexts fabric-c1, fabric-c2
+export KUBECONFIG=$PWD/.kube/config   # contexts fabric-c0, fabric-c1, fabric-c2
 ```
 
 ## Conventions
@@ -50,7 +51,7 @@ export KUBECONFIG=$PWD/.kube/config   # contexts fabric-c1, fabric-c2
 - Change `lab/plan.yaml`, run `just lab gen`; never hand-edit generated files.
 - Cilium values: `bootstrap/releases/cilium/values/default.yaml` (shared) +
   `values/clusters/<cluster>.yaml` (generated). Helmfile and Argo CD read both.
-- Platform apps: `platform/stacks/{NN}-{category}/overlays/{mesh|<cluster>|disabled}/{app}.yaml`;
+- Platform apps: `platform/stacks/{NN}-{category}/overlays/{all|mesh|<cluster>|disabled}/{app}.yaml`;
   per-cluster facts via `@@key@@` tokens.
 - Exposure is opt-in: Service label `bgp.fabric.lab/exposure: public|internal`.
 - YAML: 2 spaces; comments in English, explain why.

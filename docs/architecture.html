@@ -9,6 +9,7 @@
     --c-prv: var(--chart-2, #0d9488);
     --c-c1: var(--chart-3, #d97706);
     --c-c2: var(--chart-4, #7c3aed);
+    --c-c0: var(--chart-5, #e11d48);
     --c-bad: var(--destructive, #dc2626);
   }
   body {
@@ -50,6 +51,7 @@
   .ip-prv { fill: var(--c-prv); }
   .n-c1 { stroke: var(--c-c1); stroke-width: 2.2; }
   .n-c2 { stroke: var(--c-c2); stroke-width: 2.2; }
+  .n-c0 { stroke: var(--c-c0); stroke-width: 2.2; }
   .n-host { stroke-dasharray: 4 3; }
   .base { transition: opacity .2s; }
   svg.focus .base { opacity: .35; }
@@ -94,11 +96,11 @@
 </div>
 
 <div class="view" id="view-logic">
-  <svg id="logic" viewBox="0 0 960 690" role="img" aria-label="Clusters and control planes"></svg>
+  <svg id="logic" viewBox="0 0 960 790" role="img" aria-label="Clusters and control planes"></svg>
   <div class="cap">
-    <b>Day 0</b>: Helmfile installs the CNI (Cilium), the fabric BGP / LB pools and the hub Argo CD on each cluster.
-    <b>Day 2</b>: the hub Argo CD adopts Cilium from the same values files; every later change is a Git commit.
-    All control traffic between clusters (ClusterMesh, Argo CD → spoke API, metrics) stays in VRF private.
+    <b>Management is hub-and-spoke</b>: Argo CD on the management cluster <b>c0</b> pushes to c1 and c2 (Helmfile only does day 0).
+    <b>ClusterMesh is a full mesh</b> between the workload clusters, with no hub. <b>Data never passes through either</b>: pods talk over the fabric.
+    So c0 going down pauses deployments and central metrics, but user and cross-cluster traffic keep flowing.
   </div>
 </div>
 
@@ -117,18 +119,17 @@
 
   // ------------------------------------------------------------------ topology
   const topo = document.getElementById("topo");
-  const defs = el("defs", {}, topo);
   const base = el("g", { class: "base" }, topo);
 
-  const LEAF_Y = 150, LEAF_W = 180, LEAF_H = 80, PILL_Y = 194, PILL_H = 24;
+  const LEAF_Y = 150, LEAF_H = 80, PILL_Y = 194, PILL_H = 24;
   const NODE_Y = 300, NODE_W = 84, NODE_H = 72;
+  // pub / prv: pill centres; slots: node x positions under the leaf
   const leaves = [
-    { x: 20,  title: "leaf1 · rack1",  sub: "AS 65101 · VTEP 10.255.0.11" },
-    { x: 255, title: "leaf2 · rack2",  sub: "AS 65102 · VTEP 10.255.0.12" },
-    { x: 490, title: "leaf3 · rack3",  sub: "AS 65103 · VTEP 10.255.0.13" },
-    { x: 745, title: "border · edge",  sub: "AS 65104 · VTEP 10.255.0.14" },
+    { x: 20,  w: 180, title: "leaf1 · rack1", sub: "AS 65101 · VTEP 10.255.0.11", pub: 67.5,  prv: 152.5, slots: [23, 113] },
+    { x: 230, w: 180, title: "leaf2 · rack2", sub: "AS 65102 · VTEP 10.255.0.12", pub: 277.5, prv: 362.5, slots: [233, 323] },
+    { x: 440, w: 180, title: "leaf3 · rack3", sub: "AS 65103 · VTEP 10.255.0.13", pub: 487.5, prv: 572.5, slots: [443, 533] },
+    { x: 650, w: 290, title: "border · edge + ops zone", sub: "AS 65104 · VTEP 10.255.0.14", pub: 695, prv: 836, slots: [653, 747, 841] },
   ];
-  const pubX = (L) => L.x + 47.5, prvX = (L) => L.x + 132.5;
   const nodes = [
     { name: "c1-cp", leaf: 0, slot: 0, cl: "c1", role: "c1 · server", prv: "10.80.1.11", pub: "198.18.1.11" },
     { name: "c1-w1", leaf: 0, slot: 1, cl: "c1", role: "c1 · agent",  prv: "10.80.1.12", pub: "198.18.1.12" },
@@ -138,47 +139,43 @@
     { name: "c2-w1", leaf: 2, slot: 1, cl: "c2", role: "c2 · agent",  prv: "10.80.3.12", pub: "198.18.3.12" },
     { name: "client", leaf: 3, slot: 0, cl: "host", role: "internet user", pub: "203.0.113.10" },
     { name: "ops",    leaf: 3, slot: 1, cl: "host", role: "operator",      prv: "10.89.0.10" },
+    { name: "c0-cp",  leaf: 3, slot: 2, cl: "c0",   role: "c0 · mgmt",     prv: "10.89.0.11" },
   ];
-  const nodeX = (n) => leaves[n.leaf].x + (n.slot ? 93 : 3);
+  const nodeX = (n) => leaves[n.leaf].slots[n.slot];
+  const pubPort = (n) => nodeX(n) + 24, prvPort = (n) => nodeX(n) + 60;
+  const byName = Object.fromEntries(nodes.map((n) => [n.name, n]));
 
-  // fabric notes
   txt(base, 20, 34, "s", "Underlay · eBGP unnumbered + BFD, ECMP", "start");
   txt(base, 20, 50, "s", "Overlay · EVPN type-5, one L3VNI per VRF", "start");
   txt(base, 680, 34, "s", "Spines relay EVPN routes;", "start");
   txt(base, 680, 50, "s", "next hop (leaf VTEP) unchanged", "start");
 
-  // spines + underlay
   const spines = [{ x: 300, name: "spine1" }, { x: 510, name: "spine2" }];
-  spines.forEach((S, si) => {
-    leaves.forEach((L) => {
-      el("line", { x1: S.x + 75, y1: 64, x2: L.x + (si ? 110 : 70), y2: LEAF_Y, class: "ul" }, base);
-    });
-  });
+  spines.forEach((S, si) => leaves.forEach((L) => {
+    el("line", { x1: S.x + 75, y1: 64, x2: L.x + L.w / 2 + (si ? 20 : -20), y2: LEAF_Y, class: "ul" }, base);
+  }));
   spines.forEach((S) => {
     el("rect", { x: S.x, y: 20, width: 150, height: 44, rx: 8, class: "box" }, base);
     txt(base, S.x + 75, 39, "t", S.name);
     txt(base, S.x + 75, 55, "s", "AS 65000");
   });
 
-  // node links (drawn before boxes so boxes sit on top)
   nodes.forEach((n) => {
-    const L = leaves[n.leaf], x = nodeX(n);
-    if (n.pub) el("line", { x1: x + 24, y1: NODE_Y, x2: pubX(L), y2: PILL_Y + PILL_H, class: "lpub" }, base);
-    if (n.prv) el("line", { x1: x + 60, y1: NODE_Y, x2: prvX(L), y2: PILL_Y + PILL_H, class: "lprv" }, base);
+    const L = leaves[n.leaf];
+    if (n.pub) el("line", { x1: pubPort(n), y1: NODE_Y, x2: L.pub, y2: PILL_Y + PILL_H, class: "lpub" }, base);
+    if (n.prv) el("line", { x1: prvPort(n), y1: NODE_Y, x2: L.prv, y2: PILL_Y + PILL_H, class: "lprv" }, base);
   });
 
-  // leaves
   leaves.forEach((L) => {
-    el("rect", { x: L.x, y: LEAF_Y, width: LEAF_W, height: LEAF_H, rx: 10, class: "box" }, base);
-    txt(base, L.x + LEAF_W / 2, LEAF_Y + 18, "t", L.title);
-    txt(base, L.x + LEAF_W / 2, LEAF_Y + 34, "s mono", L.sub);
-    el("rect", { x: L.x + 8, y: PILL_Y, width: 79, height: PILL_H, rx: 12, class: "pill-pub" }, base);
-    el("rect", { x: L.x + 93, y: PILL_Y, width: 79, height: PILL_H, rx: 12, class: "pill-prv" }, base);
-    txt(base, pubX(L), PILL_Y + 16, "pill-t", "public 50001");
-    txt(base, prvX(L), PILL_Y + 16, "pill-t", "private 50002");
+    el("rect", { x: L.x, y: LEAF_Y, width: L.w, height: LEAF_H, rx: 10, class: "box" }, base);
+    txt(base, L.x + L.w / 2, LEAF_Y + 18, "t", L.title);
+    txt(base, L.x + L.w / 2, LEAF_Y + 34, "s mono", L.sub);
+    el("rect", { x: L.pub - 39.5, y: PILL_Y, width: 79, height: PILL_H, rx: 12, class: "pill-pub" }, base);
+    el("rect", { x: L.prv - 39.5, y: PILL_Y, width: 79, height: PILL_H, rx: 12, class: "pill-prv" }, base);
+    txt(base, L.pub, PILL_Y + 16, "pill-t", "public 50001");
+    txt(base, L.prv, PILL_Y + 16, "pill-t", "private 50002");
   });
 
-  // nodes
   nodes.forEach((n) => {
     const x = nodeX(n), cx = x + NODE_W / 2;
     const cls = n.cl === "host" ? "box n-host" : `box n-${n.cl}`;
@@ -190,85 +187,86 @@
     if (n.pub) { txt(base, cx, y, "mono ip-pub", n.pub); }
   });
 
-  // rack captions
-  [["rack1 · cluster c1", 0], ["rack2 · c1 + c2 (multi-tenant)", 1],
-   ["rack3 · cluster c2", 2], ["edge · internet + ops", 3]].forEach(([s, i]) =>
-    txt(base, leaves[i].x + LEAF_W / 2, 392, "s", s));
+  [["rack1 · cluster c1", 0], ["rack2 · c1 + c2 (multi-tenant)", 1], ["rack3 · cluster c2", 2],
+   ["internet · ops zone (management cluster c0)", 3]].forEach(([s, i]) =>
+    txt(base, leaves[i].x + leaves[i].w / 2, 392, "s", s));
 
-  // legend
   const lg = el("g", {}, base);
   el("line", { x1: 20, y1: 417, x2: 46, y2: 417, class: "lpub", "stroke-width": 3 }, lg);
   txt(lg, 54, 421, "s", "pub0 → VRF public (L3VNI 50001): public LB IPs 198.19.0.0/16, internet 203.0.113.0/24", "start");
   el("line", { x1: 20, y1: 437, x2: 46, y2: 437, class: "lprv", "stroke-width": 3 }, lg);
-  txt(lg, 54, 441, "s", "prv0 → VRF private (L3VNI 50002): node IPs 10.80.0.0/16, PodCIDRs 10.100.0.0/14, internal LB 10.90.0.0/16", "start");
-  el("rect", { x: 20, y: 452, width: 26, height: 14, rx: 3, class: "box n-c1" }, lg);
-  txt(lg, 54, 463, "s", "cluster c1 · id 1 · AS 64601 · hub", "start");
-  el("rect", { x: 300, y: 452, width: 26, height: 14, rx: 3, class: "box n-c2" }, lg);
-  txt(lg, 334, 463, "s", "cluster c2 · id 2 · AS 64602", "start");
-  el("rect", { x: 540, y: 452, width: 26, height: 14, rx: 3, class: "box n-host" }, lg);
-  txt(lg, 574, 463, "s", "non-Kubernetes host · OOB mgmt (eth0) not drawn", "start");
+  txt(lg, 54, 441, "s", "prv0 → VRF private (L3VNI 50002): node IPs, PodCIDRs 10.100.0.0/14, internal LB 10.90.0.0/16, ops zone 10.89.0.0/24", "start");
+  [[20, "c1", "cluster c1 · workload · AS 64601"], [250, "c2", "cluster c2 · workload · AS 64602"],
+   [480, "c0", "cluster c0 · management · no pub0, not in mesh"], [800, "host", "non-K8s host"]].forEach(([x, cl, s]) => {
+    el("rect", { x, y: 452, width: 26, height: 14, rx: 3, class: cl === "host" ? "box n-host" : `box n-${cl}` }, lg);
+    txt(lg, x + 34, 463, "s", s, "start");
+  });
 
-  // overlays
   const overlays = {};
   const mk = (id) => (overlays[id] = el("g", { class: "path" }, topo));
-  const flow = (g, d, color, extra = "") =>
-    el("path", { d, class: `flow ${extra}`, stroke: color }, g);
-  const tag = (g, x, y, s, color) =>
-    el("text", { x, y, class: "tag halo", "text-anchor": "middle", fill: color }, g, s);
-
+  const flow = (g, d, color, extra = "") => el("path", { d, class: `flow ${extra}`, stroke: color }, g);
+  const tag = (g, x, y, s, color, anchor = "middle") =>
+    el("text", { x, y, class: "tag halo", "text-anchor": anchor, fill: color }, g, s);
   const PUB = "var(--c-pub)", PRV = "var(--c-prv)", FG = "var(--foreground, #171717)", BAD = "var(--c-bad)";
   const top = PILL_Y, bot = PILL_Y + PILL_H;
-  const L1 = leaves[0], L2 = leaves[1], L3 = leaves[2], B = leaves[3];
+  const [L1, L2, L3, B] = leaves;
+  const arc = (x1, x2, cy) => `M${x1},${top} C${x1},${cy} ${x2},${cy} ${x2},${top}`;
+  const up = (n, port, L, vrf) => `M${port(n)},${NODE_Y} L${L[vrf]},${bot}`;
 
   let g = mk("ns");
-  flow(g, `M772,${NODE_Y} L${pubX(B)},${bot}`, PUB);
-  flow(g, `M${pubX(B)},${top} C${pubX(B)},92 ${pubX(L1)},92 ${pubX(L1)},${top}`, PUB);
-  flow(g, `M${pubX(B)},${top} C${pubX(B)},112 ${pubX(L2)},112 ${pubX(L2)},${top}`, PUB);
-  flow(g, `M${pubX(L1)},${bot} L47,${NODE_Y}`, PUB);
-  flow(g, `M${pubX(L2)},${bot} L282,${NODE_Y}`, PUB);
-  tag(g, 430, 110, "198.19.1.10 · L3VNI 50001 · ECMP", PUB);
-  tag(g, 47, 292, "edge proxy", PUB);
-  tag(g, 282, 292, "edge proxy", PUB);
+  flow(g, up(byName.client, pubPort, B, "pub"), PUB);
+  flow(g, arc(B.pub, L1.pub, 92), PUB);
+  flow(g, arc(B.pub, L2.pub, 112), PUB);
+  flow(g, up(byName["c1-cp"], pubPort, L1, "pub"), PUB);
+  flow(g, up(byName["c1-w2"], pubPort, L2, "pub"), PUB);
+  tag(g, 380, 110, "198.19.1.10 · L3VNI 50001 · ECMP", PUB);
+  tag(g, pubPort(byName["c1-cp"]), 292, "edge proxy", PUB);
+  tag(g, pubPort(byName["c1-w2"]), 292, "edge proxy", PUB);
 
   g = mk("ew");
-  flow(g, `M318,${NODE_Y} L${prvX(L2)},${bot}`, PRV);
-  flow(g, `M${prvX(L2)},${top} C${prvX(L2)},128 ${prvX(L3)},128 ${prvX(L3)},${top}`, PRV);
-  flow(g, `M${prvX(L3)},${bot} L553,${NODE_Y}`, PRV);
-  tag(g, 505, 137, "L3VNI 50002 · no NAT", PRV);
-  tag(g, 318, 292, "pod 10.101.x", PRV);
-  tag(g, 553, 292, "pod 10.102.x", PRV);
+  flow(g, up(byName["c1-w2"], prvPort, L2, "prv"), PRV);
+  flow(g, arc(L2.prv, L3.prv, 128), PRV);
+  flow(g, up(byName["c2-cp"], prvPort, L3, "prv"), PRV);
+  tag(g, (L2.prv + L3.prv) / 2, 137, "L3VNI 50002 · no NAT", PRV);
+  tag(g, prvPort(byName["c1-w2"]), 292, "pod 10.101.x", PRV);
+  tag(g, prvPort(byName["c2-cp"]), 292, "pod 10.102.x", PRV);
 
   g = mk("ctl");
-  flow(g, `M83,${NODE_Y} L${prvX(L1)},${bot}`, FG, "ctl");
-  flow(g, `M${prvX(L1)},${top} C${prvX(L1)},100 ${prvX(L3)},100 ${prvX(L3)},${top}`, FG, "ctl");
-  flow(g, `M${prvX(L3)},${bot} L553,${NODE_Y}`, FG, "ctl");
-  tag(g, 378, 118, "ClusterMesh · Argo CD → c2 API · metrics", FG);
-  tag(g, 83, 292, "hub", FG);
-  tag(g, 553, 292, "10.80.3.11:6443", FG);
+  flow(g, up(byName["c0-cp"], prvPort, B, "prv"), FG, "ctl");
+  flow(g, arc(B.prv, L1.prv, 84), FG, "ctl");
+  flow(g, arc(B.prv, L3.prv, 112), FG, "ctl");
+  flow(g, up(byName["c1-cp"], prvPort, L1, "prv"), FG, "ctl");
+  flow(g, up(byName["c2-cp"], prvPort, L3, "prv"), FG, "ctl");
+  tag(g, 470, 104, "Argo CD on c0 → c1 / c2 API · metrics → c0", FG);
+  flow(g, arc(L1.prv, L3.prv, 136), PRV, "ctl");
+  tag(g, (L1.prv + L3.prv) / 2, 144, "ClusterMesh c1 ↔ c2 (mTLS)", PRV);
+  tag(g, prvPort(byName["c0-cp"]), 292, "Argo CD", FG);
 
   g = mk("iso");
-  flow(g, `M772,${NODE_Y} L${pubX(B)},${bot}`, BAD);
-  el("path", { d: "M774,251 l16,16 m0,-16 l-16,16", stroke: BAD, "stroke-width": 3.2, "stroke-linecap": "round", fill: "none" }, g);
-  tag(g, 742, 263, "pod / internal IPs: no route", BAD).setAttribute("text-anchor", "end");
-  flow(g, `M898,${NODE_Y} L${prvX(B)},${bot}`, PRV);
-  flow(g, `M${prvX(B)},${top} C${prvX(B)},82 ${prvX(L1)},82 ${prvX(L1)},${top}`, PRV);
-  tag(g, 505, 104, "ops → ops Gateway 10.90.1.20 (Hubble, Argo CD, Grafana)", PRV);
+  flow(g, up(byName.client, pubPort, B, "pub"), BAD);
+  el("path", { d: "M678,251 l14,14 m0,-14 l-14,14", stroke: BAD, "stroke-width": 3.2, "stroke-linecap": "round", fill: "none" }, g);
+  tag(g, 700, 245, "no route", BAD, "start");
+  tag(g, 700, 258, "to private", BAD, "start");
+  flow(g, up(byName.ops, prvPort, B, "prv"), PRV);
+  flow(g, `M${B.prv},${bot} L${prvPort(byName["c0-cp"])},${NODE_Y}`, PRV);
+  flow(g, arc(B.prv, L1.prv, 92), PRV);
+  tag(g, 470, 112, "ops → ops Gateways (c0: Argo CD, Grafana · c1 / c2: Hubble)", PRV);
 
   const caps = {
-    "": "Use the <b>Overlay</b> buttons to trace traffic. Every node peers with its rack leaf on both VRFs: " +
+    "": "Use the <b>Overlay</b> buttons to trace traffic. Every workload node peers with its rack leaf on both VRFs: " +
         "<b>pub0 → public</b> (advertises LB IPs only) and <b>prv0 → private</b> (PodCIDR and internal LB IPs; the node IP lives here). " +
-        "Leaves accept the sessions as dynamic neighbors on the rack segment and only take allowed prefixes.",
+        "The management cluster <b>c0</b> sits in the ops zone with <b>prv0 only</b>, so it has no path to or from the internet.",
     ns: "<b>North-south</b>: client → edge Gateway 198.19.1.10. The border's VRF public ECMPs over L3VNI 50001 (VXLAN) to the leaves " +
         "whose nodes run an Envoy proxy → node pub0 → Cilium BPF load balancer → local Envoy. With externalTrafficPolicy=Local there is " +
         "no SNAT and the client IP is kept. Proxy placement (c1-cp, c1-w2) is an example; replicas are forced onto different nodes and racks.",
     ew: "<b>East-west (cross-cluster)</b>: pod on c1-w2 → pod on c2-cp. netkit → BPF host routing → the node's static 10.64.0.0/10 route → " +
         "leaf2 VRF private → EVPN type-5 (L3VNI 50002) → leaf3 → prv0. Native routing with no NAT and no Cilium tunnel; ClusterMesh keeps " +
-        "identity-based policy across clusters.",
-    ctl: "<b>Control planes</b>: ClusterMesh (10.90.x.10, mTLS, shared CA), hub Argo CD → c2 API (10.80.3.11:6443) and vmagent → " +
-        "VictoriaMetrics (10.90.1.30) all stay in VRF private. The spoke API is reached on its node IP, so the hub can repair a spoke " +
-        "even when that spoke's Cilium or BGP is broken.",
-    iso: "<b>Isolation</b>: the client lives in VRF public only, so there is no route at all to pod IPs, internal LB IPs or node IPs " +
-        "(traffic ends at the border). Operators enter VRF private through the ops network and reach the ops Gateways (Hubble, Argo CD, Grafana).",
+        "identity-based policy across clusters. Neither c0 nor ClusterMesh is on this path.",
+    ctl: "<b>Control planes</b>: Argo CD on c0 reaches the c1 / c2 API servers on their node IPs and vmagents remote-write to c0 " +
+        "(10.90.3.30); ClusterMesh runs directly between c1 and c2 (10.90.x.10, mTLS, shared CA) with no hub. Everything stays in VRF private. " +
+        "Because spoke APIs are reached on node IPs, c0 can repair a cluster even when that cluster's Cilium or BGP is broken.",
+    iso: "<b>Isolation</b>: the client lives in VRF public only, so there is no route at all to pod IPs, internal LB IPs, node IPs or c0 " +
+        "(traffic ends at the border). Operators enter VRF private from the ops zone and reach the ops Gateways: Argo CD and Grafana on c0, Hubble on every cluster.",
   };
   const capTopo = document.getElementById("cap-topo");
   const showPath = (id) => {
@@ -289,91 +287,93 @@
   };
   marker("ah", "var(--foreground, #525252)");
   marker("ah-prv", "var(--c-prv)");
+  const arr = (d, cls = "arrow", m = "ah") => el("path", { d, class: cls, "marker-end": `url(#${m})` }, lg2);
 
   const topBox = (x, title, sub) => {
     el("rect", { x, y: 20, width: 200, height: 56, rx: 10, class: "box" }, lg2);
     txt(lg2, x + 100, 43, "t", title);
     txt(lg2, x + 100, 61, "s", sub);
   };
-  topBox(20, "Helmfile · day 0", "cilium · cilium-fabric · argocd");
+  topBox(20, "Helmfile · day 0", "every cluster, c0 first");
   topBox(260, "lab/plan.yaml", "renders fabric, nodes, values");
   topBox(500, "Git · in-fabric", "air-gapped · 192.168.200.30");
-  topBox(740, "Argo CD hub (on c1)", "ApplicationSet per cluster");
-  const arr = (d, cls = "arrow", m = "ah") => el("path", { d, class: cls, "marker-end": `url(#${m})` }, lg2);
   arr("M260,48 L224,48");
   arr("M460,48 L496,48");
-  arr("M700,48 L736,48");
   txt(lg2, 242, 40, "s", "values");
   txt(lg2, 478, 40, "s", "publish");
-  txt(lg2, 718, 40, "s", "sync");
+  txt(lg2, 830, 40, "s", "c0 hosts no workloads,", "middle");
+  txt(lg2, 830, 56, "s", "has no public NIC", "middle");
+  txt(lg2, 830, 72, "s", "and is not in the ClusterMesh", "middle");
 
-  // day-0 bus (Helmfile -> both clusters)
-  arr("M120,76 L120,126", "arrow day0");
-  el("path", { d: "M120,98 L600,98 L600,126", class: "arrow day0", "marker-end": "url(#ah)" }, lg2);
-  txt(lg2, 360, 92, "s", "day 0: CNI, fabric BGP, Argo CD (hub)");
-  // day-2 bus (Argo CD -> both clusters)
-  arr("M840,76 L840,126");
-  el("path", { d: "M840,112 L330,112 L330,126", class: "arrow", "marker-end": "url(#ah)" }, lg2);
-  txt(lg2, 465, 125, "s", "day 2: adopts Cilium, deploys platform");
-  txt(lg2, 834, 92, "s mono", "c2 API 10.80.3.11 via VRF private", "end");
+  // management band (c0)
+  el("rect", { x: 20, y: 100, width: 920, height: 96, rx: 12, class: "box n-c0" }, lg2);
+  txt(lg2, 36, 124, "t", "cluster c0 · management", "start").setAttribute("style", "font-size:14px");
+  txt(lg2, 230, 124, "s mono", "id 10 · AS 64600 · ops zone 10.89.0.0/24 · VRF private only", "start");
+  const chip = (x, w, title, sub) => {
+    el("rect", { x, y: 136, width: w, height: 48, rx: 8, class: "row" }, lg2);
+    txt(lg2, x + 12, 155, "t2", title, "start");
+    txt(lg2, x + 12, 172, "s", sub, "start");
+  };
+  chip(36, 210, "VictoriaMetrics", "10.90.3.30 · remote-write target");
+  chip(258, 170, "Grafana", "Cilium dashboards");
+  chip(440, 190, "ops Gateway", "10.90.3.20 → VRF private");
+  chip(642, 282, "Argo CD hub", "ApplicationSet per cluster · owns Cilium");
+  el("path", { d: "M600,76 L600,88 L783,88 L783,132", class: "arrow", "marker-end": "url(#ah)" }, lg2);
+  txt(lg2, 690, 84, "s", "sync");
+  arr("M120,76 L120,96", "arrow day0");
+
+  // Argo CD (day 2) -> both workload clusters; metrics back to c0
+  arr("M800,184 L800,246");
+  el("path", { d: "M800,214 L250,214 L250,246", class: "arrow", "marker-end": "url(#ah)" }, lg2);
+  txt(lg2, 525, 208, "s", "day 2 · Argo CD → API on node IP (VRF private)");
+  el("path", { d: "M120,246 L120,188", class: "conn", stroke: "var(--c-prv)", "marker-end": "url(#ah-prv)" }, lg2);
+  el("path", { d: "M640,246 L640,232 L150,232 L150,188", class: "conn", stroke: "var(--c-prv)", "marker-end": "url(#ah-prv)" }, lg2);
+  txt(lg2, 395, 244, "s", "metrics remote-write → c0");
 
   const panel = (x, cl, title, sub) => {
-    el("rect", { x, y: 130, width: 410, height: 480, rx: 12, class: `box n-${cl}` }, lg2);
-    txt(lg2, x + 16, 154, "t", title, "start").setAttribute("style", "font-size:14px");
-    txt(lg2, x + 16, 172, "s mono", sub, "start");
+    el("rect", { x, y: 250, width: 410, height: 470, rx: 12, class: `box n-${cl}` }, lg2);
+    txt(lg2, x + 16, 274, "t", title, "start").setAttribute("style", "font-size:14px");
+    txt(lg2, x + 16, 292, "s mono", sub, "start");
   };
-  panel(20, "c1", "cluster c1 · hub", "id 1 · AS 64601 · PodCIDR 10.101.0.0/16 · svc 10.211.0.0/16");
-  panel(530, "c2", "cluster c2 · spoke", "id 2 · AS 64602 · PodCIDR 10.102.0.0/16 · svc 10.212.0.0/16");
+  panel(20, "c1", "cluster c1 · workload", "id 1 · AS 64601 · PodCIDR 10.101.0.0/16 · svc 10.211.0.0/16");
+  panel(530, "c2", "cluster c2 · workload", "id 2 · AS 64602 · PodCIDR 10.102.0.0/16 · svc 10.212.0.0/16");
 
-  const ROW_Y = (i) => 186 + i * 60, ROW_H = 52, ROW_W = 380;
+  const ROW_Y = (i) => 304 + i * 58, ROW_H = 50, ROW_W = 380;
   const rows = (x, list) => list.forEach(([t, a, b, opt], i) => {
     const y = ROW_Y(i);
     el("rect", { x: x + 15, y, width: ROW_W, height: ROW_H, rx: 8, class: opt ? "row opt" : "row" }, lg2);
     txt(lg2, x + 27, y + 18, "t2", t, "start");
-    txt(lg2, x + 27, y + 33, "s", a, "start");
-    txt(lg2, x + 27, y + 46, "s", b, "start");
+    txt(lg2, x + 27, y + 32, "s", a, "start");
+    txt(lg2, x + 27, y + 45, "s", b, "start");
   });
-  rows(20, [
+  const common = (n, racks, leaves) => [
     ["Cilium 1.20", "kube-proxy replacement · netkit · BPF host routing", "native routing · Maglev · no Cilium tunnel"],
-    ["BGP to the fabric", "racks 1, 2 → leaf1, leaf2 (one ClusterConfig per rack)", "PodCIDR + internal LB → private · LB IPs → public"],
-    ["ClusterMesh API", "clustermesh-apiserver + KVStoreMesh", "internal LB 10.90.1.10:2379"],
-    ["Envoy Gateway", "edge 198.19.1.10 → VRF public (users)", "ops 10.90.1.20 → VRF private (operators)"],
+    ["BGP to the fabric", `racks ${racks} → ${leaves} (one ClusterConfig per rack)`, "PodCIDR + internal LB → private · LB IPs → public"],
+    ["ClusterMesh API", "clustermesh-apiserver + KVStoreMesh (local cache)", `internal LB 10.90.${n}.10:2379`],
+    ["Envoy Gateway", `edge 198.19.${n}.10 → VRF public (users)`, `ops 10.90.${n}.20 → VRF private (operators)`],
     ["Workloads", "podinfo: global service across both clusters", "echo: LoadBalancer, externalTrafficPolicy=Local"],
-    ["Observability", "Hubble · vmagent", "VictoriaMetrics 10.90.1.30 · Grafana (Cilium dashboards)"],
-    ["Argo CD hub", "ApplicationSets fabric-c1, fabric-c2", "owns cilium + cilium-fabric after day 0"],
-  ]);
-  rows(530, [
-    ["Cilium 1.20", "kube-proxy replacement · netkit · BPF host routing", "native routing · Maglev · no Cilium tunnel"],
-    ["BGP to the fabric", "racks 3, 2 → leaf3, leaf2 (one ClusterConfig per rack)", "PodCIDR + internal LB → private · LB IPs → public"],
-    ["ClusterMesh API", "clustermesh-apiserver + KVStoreMesh", "internal LB 10.90.2.10:2379"],
-    ["Envoy Gateway", "edge 198.19.2.10 → VRF public (users)", "ops 10.90.2.20 → VRF private (operators)"],
-    ["Workloads", "podinfo: global service across both clusters", "echo: LoadBalancer, externalTrafficPolicy=Local"],
-    ["Observability", "Hubble · vmagent", "remote-write → hub 10.90.1.30"],
-    ["Tetragon (opt-in, both clusters)", "process / file / network events", "overlays/disabled → overlays/mesh to enable", true],
-  ]);
+    ["Observability", "Hubble · vmagent", "remote-write → c0 10.90.3.30"],
+    ["Tetragon (opt-in)", "process / file / network events", "overlays/disabled → overlays/all to enable", true],
+  ];
+  rows(20, common(1, "1, 2", "leaf1, leaf2"));
+  rows(530, common(2, "3, 2", "leaf3, leaf2"));
 
-  // cross-cluster connectors (left row edge 415, right row edge 545)
-  const conn = (i, label1, label2, dir) => {
+  const conn = (i, label1, label2) => {
     const cy = ROW_Y(i) + ROW_H / 2;
-    const attrs = { d: `M418,${cy} L542,${cy}`, class: "conn", stroke: "var(--c-prv)", "marker-end": "url(#ah-prv)" };
-    if (dir === "both") attrs["marker-start"] = "url(#ah-prv)";
-    if (dir === "left") attrs.d = `M542,${cy} L418,${cy}`;
-    el("path", attrs, lg2);
+    el("path", { d: `M418,${cy} L542,${cy}`, class: "conn", stroke: "var(--c-prv)", "marker-end": "url(#ah-prv)", "marker-start": "url(#ah-prv)" }, lg2);
     txt(lg2, 480, cy - 7, "s halo", label1);
     txt(lg2, 480, cy + 16, "s halo", label2);
   };
-  conn(2, "ClusterMesh", "mTLS · shared CA", "both");
-  conn(4, "global service", "same name + ns", "both");
-  conn(5, "remote-write", "VRF private", "left");
+  conn(2, "ClusterMesh", "full mesh · mTLS");
+  conn(4, "global service", "same name + ns");
 
-  // who reaches what
-  const chip = (x, s) => {
-    el("rect", { x, y: 628, width: 300, height: 40, rx: 8, class: "box" }, lg2);
-    txt(lg2, x + 150, 652, "s", s).setAttribute("style", "font-size:11.5px");
+  const chip2 = (x, s) => {
+    el("rect", { x, y: 738, width: 300, height: 40, rx: 8, class: "box" }, lg2);
+    txt(lg2, x + 150, 762, "s", s).setAttribute("style", "font-size:11.5px");
   };
-  chip(20, "Users → edge Gateways · VRF public only");
-  chip(330, "Operators → ops Gateways · VRF private");
-  chip(640, "Mesh · GitOps · metrics → VRF private only");
+  chip2(20, "Users → edge Gateways · VRF public only");
+  chip2(330, "Operators → ops Gateways · VRF private");
+  chip2(640, "c0 down → no deploys; traffic keeps flowing");
 
   // ------------------------------------------------------------------ tabs
   document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => {

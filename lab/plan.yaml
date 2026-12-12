@@ -49,15 +49,16 @@ cilium:
 
 # In-fabric Git server: the IDC is air-gapped, so Argo CD pulls from here.
 gitops:
-  hub: c1
+  # Argo CD runs on the management cluster and manages every cluster.
+  hub: c0
   server:
     name: git
     mgmt: 192.168.200.30
   repository: http://192.168.200.30:23232/cilium-fabric-lab.git
   revision: main
-  # Metrics store on the hub's internal pool; every cluster's vmagent
-  # remote-writes to it across the private VRF.
-  metricsIP: 10.90.1.30
+  # Metrics store on the management cluster's internal pool; every cluster's
+  # vmagent remote-writes to it across the private VRF.
+  metricsIP: 10.90.3.30
 
 fabric:
   fabricMtu: 9216   # spine-leaf links (VXLAN overhead must fit)
@@ -151,7 +152,26 @@ serverRoutes:
 mesh:
   nativeRoutingCIDR: 10.100.0.0/14
 
+# The hub is listed first: it is bootstrapped first (CNI + Argo CD).
 clusters:
+  # Management cluster: Argo CD hub, metrics store, dashboards. It lives in the
+  # ops zone behind the border leaf, on VRF private only (no pub0, so it is
+  # unreachable from the internet by construction), and stays out of the
+  # ClusterMesh so workload state and failures never reach it.
+  - name: c0
+    role: management
+    id: 10            # unique even outside the mesh
+    asn: 64600
+    podCIDR: 10.103.0.0/16
+    serviceCIDR: 10.213.0.0/16
+    lbPools:
+      internal: 10.90.3.0/24
+    gatewayIPs:
+      ops: 10.90.3.20
+    nodes:
+      - {name: c0-cp, role: server, leaf: border, host: 11, mgmt: 192.168.200.121, publicNIC: false}
+
+  # Workload clusters (ClusterMesh members)
   - name: c1
     id: 1
     asn: 64601

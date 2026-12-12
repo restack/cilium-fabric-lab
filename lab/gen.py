@@ -76,6 +76,7 @@ def build_model(plan: dict[str, Any]) -> dict[str, Any]:
             seg["network"] = str(gw.network)
             seg["address"] = str(gw.ip)
             seg["ports"] = []
+            seg["bgp"] = False  # True once a Kubernetes node peers on this segment
 
     def attach(leaf_name: str, vrf: str, owner: str, owner_port: str, host: int) -> dict[str, str]:
         if leaf_name not in leaf_by_name:
@@ -106,6 +107,12 @@ def build_model(plan: dict[str, Any]) -> dict[str, Any]:
         if not ipaddress.ip_network(cluster["podCIDR"]).subnet_of(native):
             raise PlanError(f"{cluster['name']}: podCIDR outside mesh.nativeRoutingCIDR")
 
+        # workload clusters join the ClusterMesh; a management cluster does not
+        cluster.setdefault("role", "workload")
+        cluster.setdefault("mesh", cluster["role"] == "workload")
+        if cluster["mesh"] and "clustermeshIP" not in cluster:
+            raise PlanError(f"{cluster['name']}: mesh clusters need clustermeshIP")
+
         racks: dict[str, dict[str, Any]] = {}
         servers = [n for n in cluster["nodes"] if n["role"] == "server"]
         if len(servers) != 1:
@@ -115,19 +122,30 @@ def build_model(plan: dict[str, Any]) -> dict[str, Any]:
             leaf = leaf_by_name[node["leaf"]]
             leaf["serverFacing"] = True
             node["rack"] = leaf["rack"]
-            node["public"] = attach(node["leaf"], "public", node["name"], "pub0", node["host"])
+            # publicNIC: false -> the node has no north-south NIC at all (pub0)
+            if node.get("publicNIC", True):
+                node["public"] = attach(node["leaf"], "public", node["name"], "pub0", node["host"])
+                leaf["segments"]["public"]["bgp"] = True
+            else:
+                node["public"] = None
             node["private"] = attach(node["leaf"], "private", node["name"], "prv0", node["host"])
-            racks.setdefault(
+            leaf["segments"]["private"]["bgp"] = True
+            rack = racks.setdefault(
                 leaf["rack"],
                 {
                     "name": leaf["rack"],
                     "leaf": leaf["name"],
                     "leafASN": leaf["asn"],
-                    "publicPeer": leaf["segments"]["public"]["address"],
+                    "publicPeer": leaf["segments"]["public"]["address"] if node["public"] else None,
                     "privatePeer": leaf["segments"]["private"]["address"],
                 },
             )
+            if bool(rack["publicPeer"]) != bool(node["public"]):
+                raise PlanError(f"{node['name']}: nodes of one cluster in one rack must agree on publicNIC")
             k8s_nodes.append(node)
+        cluster["hasPublic"] = any(n["public"] for n in cluster["nodes"])
+        if cluster["hasPublic"] and "public" not in cluster["lbPools"]:
+            raise PlanError(f"{cluster['name']}: nodes with pub0 need lbPools.public")
         server = servers[0]
         cluster["apiServerHost"] = server["private"]["address"].split("/")[0]
         cluster["apiServerMgmt"] = server["mgmt"]
@@ -140,6 +158,8 @@ def build_model(plan: dict[str, Any]) -> dict[str, Any]:
     hub = plan["gitops"]["hub"]
     if hub not in {c["name"] for c in plan["clusters"]}:
         raise PlanError(f"gitops.hub {hub} is not a cluster")
+    if plan["clusters"][0]["name"] != hub:
+        raise PlanError("list the gitops hub first in clusters (it is bootstrapped first)")
     for cluster in plan["clusters"]:
         cluster["isHub"] = cluster["name"] == hub
         cluster["argoServer"] = (
@@ -148,8 +168,10 @@ def build_model(plan: dict[str, Any]) -> dict[str, Any]:
         cluster["meshPeers"] = [
             {"name": other["name"], "ip": other["clustermeshIP"]}
             for other in plan["clusters"]
-            if other["name"] != cluster["name"]
+            if cluster["mesh"] and other["mesh"] and other["name"] != cluster["name"]
         ]
+        # Platform overlays: "all" everywhere, "mesh" on workload clusters
+        cluster["overlays"] = ["all", "mesh"] if cluster["mesh"] else ["all"]
         for node in cluster["nodes"]:
             node["serverURL"] = f"https://{cluster['apiServerHost']}:6443"
 
@@ -159,6 +181,7 @@ def build_model(plan: dict[str, Any]) -> dict[str, Any]:
         hosts.append(host)
 
     for leaf in leaves:
+        leaf["serverFacing"] = any(leaf["segments"][v["name"]]["bgp"] for v in vrfs)
         leaf["allPorts"] = leaf["fabricPorts"] + [
             p for vrf in vrfs for p in leaf["segments"][vrf["name"]]["ports"]
         ]
@@ -224,6 +247,9 @@ def render(model: dict[str, Any], check: bool) -> int:
         "gitops-clusters.yaml.j2"
     ).render(**model)
     outputs[ROOT / "platform" / "apps-lab.yaml"] = env.get_template("apps-root.yaml.j2").render(**model)
+    outputs[ROOT / "bootstrap" / "bases" / "envs.yaml.gotmpl"] = env.get_template(
+        "helmfile-envs.yaml.gotmpl.j2"
+    ).render(**model)
 
     stale = []
     for path, content in outputs.items():

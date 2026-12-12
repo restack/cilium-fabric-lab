@@ -9,12 +9,12 @@ below are exported from it with `docs/tools/export-diagrams.py`.
 ## Layers
 
 ```
- Phase 2  platform/   Argo CD hub (c1) -> one ApplicationSet per cluster
+ Phase 2  platform/   Argo CD hub (c0) -> one ApplicationSet per cluster
                       Cilium + fabric BGP (adopted), Envoy Gateway, Gateways,
                       VictoriaMetrics/Grafana, demo apps, Tetragon (opt-in)
  ───────────────────────────────────────────────────────────────────────────
  Phase 1  bootstrap/  Helmfile per cluster: Cilium, cilium-fabric (BGP/LB IPAM),
-                      Argo CD on the hub. Everything Argo CD itself depends on.
+                      Argo CD on the hub (c0). Everything Argo CD itself depends on.
  ───────────────────────────────────────────────────────────────────────────
  Phase 0  lab/        containerlab: FRR EVPN/VXLAN leaf-spine + K3s nodes
                       (stands in for racks, cabling and the switch team)
@@ -23,6 +23,57 @@ below are exported from it with `docs/tools/export-diagrams.py`.
 `lab/plan.yaml` is the single source of truth. `just lab gen` renders the
 topology, every FRR config, every K3s config, the Helmfile environments, the
 per-cluster Cilium values and the Argo CD cluster list from it.
+
+## Clusters and roles
+
+| Cluster | Role | Where | Runs | In ClusterMesh |
+|---------|------|-------|------|----------------|
+| `c0` | management | ops zone behind the border leaf, VRF private only (no `pub0`) | Argo CD hub, VictoriaMetrics, Grafana, ops Gateway | no |
+| `c1` | workload | rack1 + rack2 | edge + ops Gateways, applications | yes |
+| `c2` | workload | rack3 + rack2 | edge + ops Gateways, applications | yes |
+
+- **Management is hub-and-spoke**: the Argo CD on `c0` pushes to every cluster.
+- **ClusterMesh is a full mesh** between workload clusters: each cluster runs a
+  `clustermesh-apiserver`, the others connect to it. There is no hub.
+- **Data never goes through either**: pod-to-pod traffic is routed by the fabric.
+
+`c0` has no north-south NIC, so it is unreachable from the internet by
+construction, and it stays out of the ClusterMesh so workload state (identities,
+endpoints, services) and workload failures never reach it.
+
+## Planes and failure domains
+
+Three planes fail independently:
+
+| Plane | Shape | Lives in |
+|-------|-------|----------|
+| Management (Argo CD, metrics, dashboards) | hub-and-spoke | `c0` |
+| ClusterMesh control plane (identities, endpoints, services) | full mesh | `clustermesh-apiserver` + KVStoreMesh in every workload cluster |
+| Data plane (pod and user traffic) | routed fabric | Cilium on every node + EVPN fabric |
+
+What keeps working when something fails:
+
+| Failure | Stops | Keeps working |
+|---------|-------|---------------|
+| `c0` (management cluster) down | Deployments, drift repair, central metrics and dashboards | All user traffic, cross-cluster traffic, ClusterMesh, each cluster's own Cilium and BGP |
+| One cluster's `clustermesh-apiserver` down | New updates from that cluster (new pods, new services) | Traffic to remote endpoints already known: every cluster's KVStoreMesh keeps a cached copy (`clustermesh.cacheTTL: 0s`, never revoked). The loss itself is only noticed when the etcd session times out (minutes) |
+| A whole workload cluster down | Its own services | The other cluster; global services fail over to the surviving cluster's backends |
+| A node's public uplink down | New connections hashed to that node until the leaf withdraws its routes (hold time + graceful restart) | Everything else; other nodes keep advertising the LB IPs |
+| Cilium broken on a cluster | That cluster's pod networking | Node and API reachability (static routes, node IPs), so `c0` can still repair it |
+
+Why the mesh scales: without KVStoreMesh every agent on every node opens a
+session to every remote cluster (nodes x clusters). With it, one cache per
+cluster talks to the remote clusters and local agents only read the local
+cache, so remote connections grow with the number of clusters, not nodes.
+Limits to plan for: 255 clusters per mesh (511 with
+`clustermesh.maxConnectedClusters`, at the cost of identities), non-overlapping
+PodCIDRs and a shared CA. With many clusters, export only the namespaces that
+need it (`clustermesh.defaultGlobalNamespace: false`) and consider a partial
+mesh (region or tenant groups).
+
+Measured in [05-verification.md](05-verification.md): with `c0` paused and
+`c2`'s `clustermesh-apiserver` stopped, users were still served by both edge
+Gateways and `c1` still reached `c2` backends from its cache.
 
 ## Fabric
 
@@ -62,6 +113,8 @@ LB /32s) and nothing is sent back to servers.
   import routes) and keeps node-to-node reachability independent of Cilium.
 - `pub0` only routes the "internet" prefix. In a real IDC that is the default
   route; here the default stays on the management NIC so images can be pulled.
+- `c0-cp` has no `pub0`: Cilium's `devices` list omits it and the node peers
+  with the border leaf on VRF private only.
 
 ## Cilium
 
@@ -113,8 +166,8 @@ East-west (pod on c1-w2 -> pod on c2-cp):
 3. VXLAN (L3VNI 50002) -> leaf3 -> c2-cp `prv0` -> pod. No NAT, identity-aware
    policy still applies because ClusterMesh shares identities.
 
-Control planes (ClusterMesh, hub Argo CD -> spoke API, metrics) never leave
-VRF private:
+Control planes (ClusterMesh, Argo CD on c0 -> spoke APIs, metrics to c0)
+never leave VRF private:
 
 ![Control-plane paths](images/topology-control-planes.svg)
 
@@ -125,13 +178,15 @@ operators enter VRF private through the ops network:
 
 ## GitOps
 
-Helmfile installs `cilium`, `cilium-fabric` and the hub `argocd` on day 0. The
-hub Argo CD then adopts `cilium-<cluster>` and `cilium-fabric-<cluster>` from
+Helmfile installs `cilium` and `cilium-fabric` on every cluster and `argocd`
+on `c0` on day 0 (hub first). The Argo CD on `c0` then adopts `cilium-<cluster>` and `cilium-fabric-<cluster>` from
 the same values files (generated from `lab/plan.yaml`) and deploys the rest:
 `envoy-gateway`, `gateways`, `vmagent`, `victoria-metrics`, `grafana`, demos
 and routes (see the clusters diagram at the top).
 
-- One ApplicationSet per cluster scans `platform/stacks/*/overlays/{mesh,<cluster>}`.
+- One ApplicationSet per cluster scans `platform/stacks/*/overlays/<overlay>`
+  for the cluster's overlays: `all` everywhere, `mesh` on workload clusters,
+  plus the cluster's own name (`c0` holds Argo CD routes, metrics, Grafana).
 - App files may carry `@@key@@` tokens; the ApplicationSet substitutes the
   cluster's `globals` from `platform/gitops/clusters.yaml`.
 - Spoke clusters are reached on their API server node IP across VRF private,

@@ -4,6 +4,7 @@
 resources:
   # LB IPAM: one pool per VRF. A Service opts in with the label
   # bgp.fabric.lab/exposure=public|internal; unlabeled Services get no LB IP.
+{% if c.hasPublic %}
   - apiVersion: cilium.io/v2
     kind: CiliumLoadBalancerIPPool
     metadata:
@@ -16,6 +17,7 @@ resources:
         matchLabels:
           bgp.fabric.lab/exposure: public
 
+{% endif %}
   - apiVersion: cilium.io/v2
     kind: CiliumLoadBalancerIPPool
     metadata:
@@ -46,6 +48,7 @@ resources:
           selector:
             matchLabels:
               bgp.fabric.lab/exposure: internal
+{% if c.hasPublic %}
 
   - apiVersion: cilium.io/v2
     kind: CiliumBGPAdvertisement
@@ -62,7 +65,8 @@ resources:
           selector:
             matchLabels:
               bgp.fabric.lab/exposure: public
-{% for vrf in vrfs %}
+{% endif %}
+{% for vrf in vrfs if c.hasPublic or vrf.name != "public" %}
 
   - apiVersion: cilium.io/v2
     kind: CiliumBGPPeerConfig
@@ -93,7 +97,7 @@ resources:
 {% endfor %}
 {% for rack in c.racks %}
 
-  # {{ rack.name }}: nodes peer with {{ rack.leaf }} (AS {{ rack.leafASN }}) on both VRFs
+  # {{ rack.name }}: nodes peer with {{ rack.leaf }} (AS {{ rack.leafASN }}){{ " on both VRFs" if rack.publicPeer else " on VRF private only" }}
   - apiVersion: cilium.io/v2
     kind: CiliumBGPClusterConfig
     metadata:
@@ -106,11 +110,13 @@ resources:
         - name: {{ c.name }}-{{ rack.name }}
           localASN: {{ c.asn }}
           peers:
+{% if rack.publicPeer %}
             - name: {{ rack.leaf }}-public
               peerASN: {{ rack.leafASN }}
               peerAddress: {{ rack.publicPeer }}
               peerConfigRef:
                 name: public
+{% endif %}
             - name: {{ rack.leaf }}-private
               peerASN: {{ rack.leafASN }}
               peerAddress: {{ rack.privatePeer }}

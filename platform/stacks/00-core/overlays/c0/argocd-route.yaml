@@ -1,4 +1,4 @@
-# Argo CD UI on the ops Gateway of the hub cluster (private VRF only).
+# Argo CD UI on the ops Gateway of the management cluster (private VRF only).
 apps:
   - name: argocd-route
     namespace: argocd

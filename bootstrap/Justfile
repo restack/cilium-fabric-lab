@@ -1,12 +1,13 @@
 set quiet
 
 export KUBECONFIG := source_directory() / ".." / ".kube" / "config"
+HUB := shell('python3 -c "import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))[\"gitops\"][\"hub\"])" "$1"', source_directory() / ".." / "lab" / "plan.yaml")
 
 default:
     echo "Phase 1: per-cluster bootstrap (Cilium, fabric BGP, Argo CD hub)"
     just --list
 
-# Install/upgrade every bootstrap release on a cluster (c1, c2, ...)
+# Install/upgrade every bootstrap release on a cluster (c0, c1, c2, ...)
 [group('helm')]
 sync cluster:
     helmfile -e {{cluster}} sync
@@ -50,4 +51,4 @@ mesh cluster:
 
 [group('argocd')]
 argocd-password:
-    kubectl --context fabric-c1 -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
+    kubectl --context fabric-{{HUB}} -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo

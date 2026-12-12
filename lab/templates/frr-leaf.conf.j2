@@ -55,7 +55,7 @@ router bgp {{ r.asn }} vrf {{ vrf.name }}
  no bgp default ipv4-unicast
  bgp bestpath as-path multipath-relax
  timers bgp 3 9
-{% if r.serverFacing %}
+{% if seg.bgp %}
  ! Servers peer with the segment gateway; leaves stay passive so adding a
  ! node needs no switch change (dynamic neighbors).
  neighbor {{ pg }} peer-group
@@ -68,7 +68,7 @@ router bgp {{ r.asn }} vrf {{ vrf.name }}
 {% if seg.advertise %}
   redistribute connected route-map CONNECTED-{{ vrf.name | upper }}
 {% endif %}
-{% if r.serverFacing %}
+{% if seg.bgp %}
   neighbor {{ pg }} activate
   neighbor {{ pg }} route-map {{ pg }}-IN in
   neighbor {{ pg }} route-map DENY-ALL out
@@ -94,7 +94,7 @@ route-map CONNECTED-{{ vrf.name | upper }} permit 10
 exit
 !
 {% endif %}
-{% if r.serverFacing %}
+{% if seg.bgp %}
 {% for f in fabric.serverPrefixFilter[vrf.name] %}
 ip prefix-list SERVERS-{{ vrf.name | upper }}-IN seq {{ loop.index * 10 }} permit {{ f.prefix }} ge {{ f.ge }} le {{ f.le }}
 {% endfor %}

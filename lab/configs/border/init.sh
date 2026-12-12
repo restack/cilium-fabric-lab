@@ -21,6 +21,7 @@ wait_link eth1
 wait_link eth2
 wait_link eth11
 wait_link eth21
+wait_link eth22
 
 sysctl -qw net.ipv4.ip_forward=1
 sysctl -qw net.ipv6.conf.all.forwarding=1
@@ -77,6 +78,8 @@ ip link set seg-private master private mtu 9000
 ip addr add 10.89.0.1/24 dev seg-private
 ip link set eth21 master seg-private
 ip link set eth21 up
+ip link set eth22 master seg-private
+ip link set eth22 up
 ip link set seg-private up
 
 exec "$@"
