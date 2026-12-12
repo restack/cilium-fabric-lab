@@ -19,6 +19,10 @@
   - `public`  -> public pool, advertised to VRF public (users)
   - `internal`-> internal pool, advertised to VRF private (operators, mesh)
 - Admin UIs (Argo CD, Grafana, Hubble) attach to the `ops` Gateway only.
+- ClusterMesh shares nothing by default. Mark a namespace global only in
+  `platform/stacks/05-workloads/overlays/mesh/namespaces.yaml`, for both the
+  caller and the backend. Local namespaces still need a cluster-local policy
+  to be isolated (pod IPs are routable across clusters).
 - New prefixes a node must announce also need the leaf prefix filter
   (`fabric.serverPrefixFilter` in the plan), or the fabric drops them.
 

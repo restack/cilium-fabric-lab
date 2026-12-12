@@ -83,6 +83,10 @@ envoy:
 # =========================
 clustermesh:
   useAPIServer: true
+  # Share nothing by default: only namespaces annotated
+  # clustermesh.cilium.io/global=true export endpoints, identities and global
+  # services (platform/stacks/05-workloads/overlays/mesh/namespaces.yaml).
+  defaultGlobalNamespace: false
   apiserver:
     replicas: 1
     kvstoremesh:

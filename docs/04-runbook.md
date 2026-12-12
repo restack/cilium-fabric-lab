@@ -53,6 +53,22 @@ it rack by rack. Advertisement and pool changes do not reset sessions.
 Graceful restart time: `cilium.bgpGracefulRestartSeconds` in `lab/plan.yaml`
 (trade-off measured in [05-verification.md](05-verification.md)).
 
+## Share a namespace across clusters
+
+The mesh shares nothing by default (`clustermesh.defaultGlobalNamespace: false`).
+
+1. Annotate the namespace in
+   `platform/stacks/05-workloads/overlays/mesh/namespaces.yaml`:
+   `clustermesh.cilium.io/global: "true"` - for **both** the callers' and the
+   backends' namespaces.
+2. For a global Service also add `service.cilium.io/global: "true"` (and
+   `service.cilium.io/shared: "true"` where both clusters serve it).
+3. `just platform publish`; check with
+   `kubectl --context fabric-c1 -n kube-system exec deploy/clustermesh-apiserver -c kvstoremesh -- clustermesh-apiserver kvstoremesh-dbg status`.
+
+Namespaces that stay local are hidden from other clusters but still routable;
+give them a cluster-local `CiliumNetworkPolicy` (see `training`).
+
 ## When the management cluster is down
 
 Nothing user-facing stops: workloads, Gateways, BGP and ClusterMesh do not

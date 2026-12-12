@@ -6,7 +6,7 @@ Host: Intel Core Ultra 9 285K, 128 GB, Ubuntu 24.04, kernel 7.0.0-44, Docker 29.
 containerlab 0.78. Reproduce with `just verify` (`--quick` skips the resilience
 and failover tests).
 
-## `just verify` - 59 passed, 0 failed
+## `just verify` - 63 passed, 0 failed
 
 | Area | Check | Result |
 |------|-------|--------|
@@ -23,13 +23,34 @@ and failover tests).
 | North-south | Edge Gateway -> HTTPRoute -> podinfo | 200 on c1 and c2 |
 | Isolation | client -> pod IP, -> `c0` API (10.89.0.11:6443), -> every ops Gateway | blocked |
 | Isolation | ops host -> Hubble UI (c0, c1, c2), Argo CD and Grafana on c0 | 200 |
-| GitOps | Applications on `c0` | 29/29 Synced/Healthy, incl. `cilium-c0/c1/c2` |
+| GitOps | Applications on `c0` | 33/33 Synced/Healthy, incl. `cilium-c0/c1/c2` |
 | GitOps | Workload namespaces on `c0` | none |
 | ClusterMesh | 30 requests from c1 to global `podinfo` | 15 c1 / 15 c2 |
 | ClusterMesh | Same, with c1 backends unready | 30/30 served by c2 |
 | Hubble | `hubble observe` | flows returned |
+| Mesh sharing | Only global namespaces exported; local `training` stays local and isolated | see below |
 | Resilience | `c0` paused, then c2's `clustermesh-apiserver` stopped | see below |
 | Failover | Public uplink of an edge-proxy node down | see below |
+
+## ClusterMesh namespace sharing
+
+`clustermesh.defaultGlobalNamespace: false`, only `demo` annotated global,
+`training` local with a cluster-local `CiliumNetworkPolicy`:
+
+| Check | Result |
+|-------|--------|
+| c2 identities known on a c1 node | `demo` only (5, was 13 across 4 namespaces) |
+| c2 endpoints in c1's KVStoreMesh | 4 (was 16) |
+| ipcache entries for c2 pod IPs on a c1 node | 13 (was 25) |
+| `trainer` Service (annotated global, namespace local) called from c1 | c1 backends only |
+| `podinfo` global Service from c1, incl. failover | unchanged |
+| c1 pod in a **global** namespace -> c2 training pod IP | reaches it; c2 sees `demo/<pod>` |
+| c1 pod in a **local** namespace -> c2 training pod IP, no policy | reaches it; c2 sees `10.101.x.x (world)` |
+| Same, with the cluster-local policy | `Policy denied DROPPED` |
+| Metrics on `c0` after the switch | series from c0, c1, c2 |
+
+Local namespaces are hidden, not unreachable: on a natively routed fabric
+isolation needs a policy.
 
 ## Resilience: management cluster and ClusterMesh API down
 
@@ -62,7 +83,7 @@ Notes:
 
 | BGP graceful restart | Failed new connections | Last failure after link down |
 |----------------------|------------------------|------------------------------|
-| 15 s (default) | 18-29% | 21.2-23.8 s |
+| 15 s (default) | 18-31% | 21.2-23.8 s |
 | off | 5-8% | 7.8-8.6 s |
 
 - With GR off the outage is the hold time (9 s): the leaf only notices when

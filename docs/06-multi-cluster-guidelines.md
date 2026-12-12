@@ -91,16 +91,34 @@ every cluster, more headroom in the mesh-wide identity space (about 65,000 with
 4. **Churn costs everyone.** Every pod start/stop in a global namespace is sent
    to every cluster. For large, fast-autoscaling deployments, consider exposing
    them through a Gateway or LB IP instead of the mesh.
-5. **Local means not reachable across clusters.** Endpoints and identities of
-   local namespaces are not synced. On this natively routed fabric a packet
-   could still reach a remote pod IP, but it arrives without an identity
-   (treated like `world`) and policies treat it as external. Do not rely on it.
+5. **Local is not isolated.** Endpoints and identities of local namespaces are
+   not synced, so nothing can *discover* them - but on a natively routed
+   fabric a pod in another cluster can still *reach* their pod IPs. Measured:
+   the connection succeeds and the receiving cluster sees the source as a bare
+   IP with identity `world`. Isolate with a policy, as the lab does for
+   `training`:
+
+   ```yaml
+   apiVersion: cilium.io/v2
+   kind: CiliumNetworkPolicy
+   metadata:
+     name: cluster-local-only
+     namespace: training
+   spec:
+     endpointSelector: {}
+     ingress:
+       - fromEndpoints: [{}]     # same namespace, this cluster (policyDefaultLocalCluster)
+       - fromEntities: [host]    # kubelet probes
+   ```
+
+   Add `monitoring` to `fromEndpoints` if the pods expose metrics.
 6. **Switching an existing mesh** removes remote state for namespaces that are
    not annotated. Inventory cross-cluster calls first (Hubble flows with
    `cluster` labels) and annotate before flipping the default.
 7. **Namespaces created by Argo CD** (`CreateNamespace=true`) need the
-   annotation declared in Git: a `Namespace` resource in the app, or
-   `managedNamespaceMetadata` in the ApplicationSet template.
+   annotation declared in Git: the lab owns them in one app
+   (`platform/stacks/05-workloads/overlays/mesh/namespaces.yaml`) so the
+   sharing decision is reviewed like any other change.
 
 ### Example
 
@@ -111,7 +129,25 @@ every cluster, more headroom in the mesh-wide identity space (about 65,000 with
 | Shared data services (feature store online store, model registry) | only if called from another cluster | Per service, only when needed |
 | `training` | no | Jobs stay inside one cluster; GPU traffic never crosses clusters |
 | `monitoring`, `kube-system`, `argocd`, `envoy-gateway-system` | no | Cluster-local |
-| `demo` (lab) | yes | Global `podinfo` service |
+| `demo` (lab) | yes | Global `podinfo` service (stands in for `inference`) |
+| `training` (lab) | no | `trainer` Service with a global annotation that has no effect; cluster-local policy |
+
+### Measured in the lab
+
+Switching an existing mesh to `defaultGlobalNamespace: false` with only `demo`
+annotated (what c1 holds about c2):
+
+| | Before (all namespaces global) | After (`demo` only) |
+|---|---|---|
+| Remote endpoints (KVStoreMesh) | 16 | 4 |
+| Remote identities | 13 (`demo`, `envoy-gateway-system`, `kube-system`, `monitoring`) | 5 (`demo`) |
+| ipcache entries for c2 pod IPs (one node) | 25 | 13 |
+| `trainer` global Service from c1 | c1 and c2 backends | c1 backends only |
+| `podinfo` global Service from c1 | c1 and c2 | c1 and c2 (unchanged) |
+| Metrics on `c0` | c0, c1, c2 | c0, c1, c2 (unchanged) |
+
+Order used: annotate the namespaces first, then flip the default (rule 6). The
+flip is a Cilium config change, so agents and `clustermesh-apiserver` roll once.
 
 ## 3. Metrics, logs and traces
 

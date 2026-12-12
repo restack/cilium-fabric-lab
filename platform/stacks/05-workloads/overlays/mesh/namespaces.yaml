@@ -1,0 +1,35 @@
+# Workload namespaces, declared in Git so their ClusterMesh sharing is too.
+# The mesh shares nothing by default (clustermesh.defaultGlobalNamespace:
+# false); only namespaces annotated clustermesh.cilium.io/global=true export
+# endpoints, identities and global services to the other clusters.
+# Rule: annotate BOTH the caller's and the backend's namespace.
+apps:
+  - name: workload-namespaces
+    namespace: default
+    project: fabric
+    syncWave: "1"
+    source:
+      repoURL: https://bedag.github.io/helm-charts
+      chart: raw
+      targetRevision: 2.0.2
+      helm:
+        releaseName: workload-namespaces
+        values: |
+          resources:
+            # Cross-cluster: global podinfo service, callers in both clusters
+            - apiVersion: v1
+              kind: Namespace
+              metadata:
+                name: demo
+                labels:
+                  app.kubernetes.io/part-of: fabric-demo
+                annotations:
+                  clustermesh.cilium.io/global: "true"
+
+            # Cluster-local: jobs never cross clusters, so nothing is exported
+            - apiVersion: v1
+              kind: Namespace
+              metadata:
+                name: training
+                labels:
+                  app.kubernetes.io/part-of: fabric-demo

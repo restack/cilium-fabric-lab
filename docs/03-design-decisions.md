@@ -221,7 +221,9 @@ cluster and inference across several clusters. In the mesh, share only the
 namespaces that talk across clusters (`clustermesh.defaultGlobalNamespace:
 false` plus per-namespace annotations) and keep metrics and logs on a
 per-cluster push model. Details: [06-multi-cluster-guidelines.md](06-multi-cluster-guidelines.md).
-The lab still shares every namespace (default) because only `demo` exists.
+The lab now runs with `defaultGlobalNamespace: false`: only `demo` is shared,
+`training` is cluster-local and locked down by policy, because local
+namespaces are hidden from other clusters but still routable on this fabric.
 
 ### 25. Nested Cilium needs the node cgroup - done
 With nodes as containers, cilium-agent auto-mounted cgroup2 inside its own

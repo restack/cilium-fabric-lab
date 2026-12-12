@@ -1,0 +1,109 @@
+# Stand-in for a training workload in a cluster-local namespace. The Service
+# carries service.cilium.io/global on purpose: because the namespace is not
+# global, the annotation has no effect and the Service stays cluster-local.
+#
+# Local is not the same as isolated: on this natively routed fabric a pod in
+# another cluster can still reach these pod IPs, it just arrives as `world`.
+# The policy below makes the namespace reachable only from itself in this
+# cluster (plus kubelet probes).
+apps:
+  - name: demo-training
+    namespace: training
+    project: fabric
+    syncWave: "20"
+    source:
+      repoURL: https://bedag.github.io/helm-charts
+      chart: raw
+      targetRevision: 2.0.2
+      helm:
+        releaseName: demo-training
+        values: |
+          resources:
+            - apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: trainer
+                namespace: training
+                labels:
+                  app.kubernetes.io/name: trainer
+                  app.kubernetes.io/component: probe
+                  app.kubernetes.io/part-of: fabric-demo
+              spec:
+                replicas: 2
+                selector:
+                  matchLabels:
+                    app.kubernetes.io/name: trainer
+                template:
+                  metadata:
+                    labels:
+                      app.kubernetes.io/name: trainer
+                      app.kubernetes.io/part-of: fabric-demo
+                  spec:
+                    securityContext:
+                      runAsNonRoot: true
+                      runAsUser: 65534
+                      seccompProfile:
+                        type: RuntimeDefault
+                    containers:
+                      - name: trainer
+                        image: registry.k8s.io/e2e-test-images/agnhost:2.68.0
+                        args: ["netexec", "--http-port=8080"]
+                        ports:
+                          - name: http
+                            containerPort: 8080
+                        readinessProbe:
+                          httpGet:
+                            path: /healthz
+                            port: http
+                          periodSeconds: 5
+                        livenessProbe:
+                          httpGet:
+                            path: /healthz
+                            port: http
+                          initialDelaySeconds: 5
+                          periodSeconds: 10
+                        resources:
+                          requests:
+                            cpu: 10m
+                            memory: 16Mi
+                          limits:
+                            cpu: 200m
+                            memory: 64Mi
+                        securityContext:
+                          allowPrivilegeEscalation: false
+                          readOnlyRootFilesystem: true
+                          capabilities:
+                            drop: ["ALL"]
+
+            - apiVersion: v1
+              kind: Service
+              metadata:
+                name: trainer
+                namespace: training
+                labels:
+                  app.kubernetes.io/name: trainer
+                annotations:
+                  service.cilium.io/global: "true"
+              spec:
+                type: ClusterIP
+                selector:
+                  app.kubernetes.io/name: trainer
+                ports:
+                  - name: http
+                    port: 8080
+                    targetPort: http
+
+            - apiVersion: cilium.io/v2
+              kind: CiliumNetworkPolicy
+              metadata:
+                name: cluster-local-only
+                namespace: training
+              spec:
+                endpointSelector: {}
+                ingress:
+                  # Same namespace; policyDefaultLocalCluster limits it to this cluster
+                  - fromEndpoints:
+                      - {}
+                  # kubelet readiness / liveness probes
+                  - fromEntities:
+                      - host

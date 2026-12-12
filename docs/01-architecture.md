@@ -132,6 +132,7 @@ LB /32s) and nothing is sent back to servers.
 | `bgpControlPlane.enabled` | `true` | BGP v2 API |
 | `gatewayAPI.enabled` | `false` | North-south L7 is Envoy Gateway (see design decisions) |
 | `clustermesh.apiserver.kvstoremesh` | `true` | Agents read remote state from a local cache |
+| `clustermesh.defaultGlobalNamespace` | `false` | Only namespaces annotated `clustermesh.cilium.io/global=true` are shared (`demo`) |
 | TLS | `cronJob` + shared `cilium-ca` | Deterministic manifests for Argo CD, same CA in every cluster |
 
 BGP resources (`cilium-fabric` release):

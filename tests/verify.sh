@@ -217,6 +217,32 @@ fi
 set_podinfo_ready "${W1}" enable
 
 # ---------------------------------------------------------------------------
+section "ClusterMesh namespace sharing (only annotated namespaces are global)"
+global_ns=$(kc "${W1}" get ns -o json | jq -r '.items[] | select(.metadata.annotations["clustermesh.cilium.io/global"]=="true") | .metadata.name' | sort | tr '\n' ' ')
+remote_ns=$(kc "${W1}" -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg identity list -o json 2>/dev/null \
+  | jq -r --arg c "k8s:io.cilium.k8s.policy.cluster=${W2}" '.[] | select(any(.labels[]; . == $c)) | .labels[] | select(startswith("k8s:io.kubernetes.pod.namespace=")) | sub("k8s:io.kubernetes.pod.namespace=";"")' \
+  | sort -u | tr '\n' ' ')
+info "global namespaces: ${global_ns}; ${W2} identities known in ${W1}: ${remote_ns}"
+leaked=$(comm -13 <(tr ' ' '\n' <<<"${global_ns}" | sort -u) <(tr ' ' '\n' <<<"${remote_ns}" | sort -u) | grep . | tr '\n' ' ')
+if [[ -n "${remote_ns// /}" && -z "${leaked}" ]]; then pass "${W1} only holds ${W2} identities from global namespaces"; else fail "non-global namespaces exported: ${leaked}"; fi
+# probe from inside training: its cluster-local policy only admits its own namespace
+hosts=$(kc "${W1}" -n training run "local-probe-$RANDOM" --rm -i --quiet --restart=Never --image=nicolaka/netshoot:v0.15 --command -- sh -c \
+  'sleep 2; for i in $(seq 1 20); do curl -s -m2 http://trainer.training.svc:8080/hostname; echo; done' 2>/dev/null | sort -u | grep .)
+w1_trainers=$(kc "${W1}" -n training get pods -o jsonpath='{.items[*].metadata.name}' | tr ' ' '\n' | sort -u)
+if [[ -n "${hosts}" && -z "$(comm -23 <(echo "${hosts}") <(echo "${w1_trainers}"))" ]]; then
+  pass "global annotation in a local namespace stays local (training served only by ${W1})"
+else
+  fail "training service reached another cluster: $(tr '\n' ' ' <<<"${hosts}")"
+fi
+src=$(kc "${W1}" -n training get pod -o jsonpath='{.items[0].metadata.name}')
+dst=$(kc "${W2}" -n training get pod -o jsonpath='{.items[0].status.podIP}')
+expect "${W1} training cannot reach ${W2} training pod ${dst} (arrives as world, cluster-local policy drops it)" \
+  bash -c "! kubectl --context ${LAB}-${W1} -n training exec ${src} -- /agnhost connect ${dst}:8080 --timeout 3s"
+peer=$(kc "${W2}" -n training get pod -o jsonpath='{.items[1].metadata.name}')
+expect "${W2} training pods still reach each other" \
+  kubectl --context "${LAB}-${W2}" -n training exec "${peer}" -- /agnhost connect "${dst}:8080" --timeout 3s
+
+# ---------------------------------------------------------------------------
 section "Hubble"
 flows=$(kc "${W1}" -n kube-system exec ds/cilium -c cilium-agent -- hubble observe --last 20 -o compact 2>/dev/null | wc -l)
 if [[ "${flows}" -gt 0 ]]; then pass "hubble observe returns flows (${flows})"; else fail "no hubble flows"; fi
