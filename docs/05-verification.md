@@ -6,13 +6,19 @@ Host: Intel Core Ultra 9 285K, 128 GB, Ubuntu 24.04, kernel 7.0.0-44, Docker 29.
 containerlab 0.78. Reproduce with `just verify` (`--quick` skips the resilience
 and failover tests).
 
-## `just verify` - 79 passed, 0 failed
+## `just verify` - 108 passed, 0 failed
+
+Two full runs after the dual-ToR change: one on a lab where the `devices`
+fix (finding #12) was rolled out through Argo CD, one on a lab built from
+scratch with it. Both 108/108; ranges below cover both.
 
 | Area | Check | Result |
 |------|-------|--------|
-| Fabric | Underlay + EVPN sessions on 6 routers | all Established (spines 4/4, leaves 2/2) |
-| Fabric | Server sessions per VRF (dynamic neighbors) | private: every node; public: edge nodes only (leaf1 1, leaf2 2, leaf3 1) |
-| Edge nodes | `pub0` present exactly on edge nodes; public BGP sessions only from them | c1: c1-w1, c1-w2; c2: c2-w1, c2-w2 (2 racks each); control planes and `c0` private-only |
+| Fabric | Underlay + EVPN sessions on 10 routers (2 spines, 4 ToR pairs) | all Established (spines 8/8, ToRs 2/2) |
+| Fabric | Server sessions per VRF (dynamic neighbors) | private: every node of the rack on both ToRs; public: edge nodes only (leaf2a/2b 2, leaf1a/1b and leaf3a/3b 1) |
+| Edge nodes | `pub0` + `pub1` present exactly on edge nodes; public BGP sessions only from them | c1: c1-w1, c1-w2; c2: c2-w1, c2-w2 (2 racks each); control planes and `c0` private-only |
+| Dual ToR | Sessions per node | every node 2/2 private, edge nodes also 2/2 public |
+| Dual ToR | Node IP `/32` and PodCIDR seen from a ToR of another rack | ECMP over the VTEPs of both ToRs of the node's rack, all 7 nodes |
 | Edge nodes | Edge Gateway proxies and ETP=Local echo pods | only on edge nodes |
 | Clusters | Nodes Ready, `cilium status` | c0 1/1, c1 3/3, c2 3/3 |
 | Clusters | ClusterMesh | c1 <-> c2 connected; c0 has no `clustermesh-apiserver` |
@@ -20,19 +26,19 @@ and failover tests).
 | Separation | VRF public contains `10/8` prefixes | 0 |
 | Separation | VRF private contains public LB prefixes | 0 |
 | Separation | Every node PodCIDR present in VRF private | yes (c0, c1, c2) |
-| ETP=Local | Border next hops for `demo/echo` LB IP | exactly the leaves whose nodes run echo pods |
+| ETP=Local | border1 next hops for `demo/echo` LB IP | exactly both ToRs of each rack whose nodes run echo pods (4 VTEPs per cluster) |
 | North-south | `GET /clientip` from `client` | `203.0.113.10:<port>` (no SNAT) |
 | North-south | Edge Gateway -> HTTPRoute -> podinfo | 200 on c1 and c2 |
 | Isolation | client -> pod IP, -> `c0` API (10.89.0.11:6443), -> every ops Gateway | blocked |
 | Isolation | ops host -> Hubble UI (c0, c1, c2), Argo CD and Grafana on c0 | 200 |
 | GitOps | Applications on `c0` | 33/33 Synced/Healthy, incl. `cilium-c0/c1/c2` |
 | GitOps | Workload namespaces on `c0` | none |
-| ClusterMesh | 30 requests from c1 to global `podinfo` | 15 c1 / 15 c2 |
+| ClusterMesh | 30 requests from c1 to global `podinfo` | 17-19 c1 / 11-13 c2 |
 | ClusterMesh | Same, with c1 backends unready | 30/30 served by c2 |
 | Hubble | `hubble observe` | flows returned |
 | Mesh sharing | Only global namespaces exported; local `training` stays local and isolated | see below |
 | Resilience | `c0` paused, then c2's `clustermesh-apiserver` stopped | see below |
-| Failover | Public uplink of an edge-proxy node down | see below |
+| Failover | One cable pulled; one ToR powered off | see below |
 
 ## ClusterMesh namespace sharing
 
@@ -78,23 +84,37 @@ Notes:
   last known c2 endpoints. What stops is propagation of *changes* in c2 (new
   pods, scaled services) until the API is back.
 
-## Failover: one node loses its public uplink
+## Failover: cable and ToR
 
-`ip link set pub0 down` on a node running one of the two edge Envoy proxies
-(ETP=Local) while the external client opens a new connection every 200 ms.
+Client probe: a new HTTP connection every 200 ms to the c1 edge Gateway
+(`198.19.1.10`, two edge proxies, ETP=Local). Failures are pulled at the ToR
+side (`ip link set <port> down` on the leaf), which is what a dead cable,
+optic or switch looks like to the node: carrier is lost, routes stay.
 
-| BGP graceful restart | Failed new connections | Last failure after link down |
-|----------------------|------------------------|------------------------------|
-| 15 s (default) | 18-31% | 21.2-23.8 s |
-| off | 5-8% | 7.8-8.6 s |
+| Event | Failed new connections | Last failure after the event |
+|-------|------------------------|------------------------------|
+| ToR `leaf1a` powered off (all ports down): rack1 = c1 API server + edge node c1-w1 | north-south 0-1 of ~145; east-west (ops -> c1 API node IP) 0 of 144 | <= 0.1 s |
+| One cable, edge node `c1-w2:pub0`, ToR segment shared with another node, GR 15 s | 12-13% | 21.3-23.2 s |
+| One cable, edge node `c1-w1:pub0`, the only cable on that ToR segment, GR 15 s | 0 of 196 | - |
+| Before dual ToR: single-homed node loses `pub0`, GR 15 s | 18-31% | 21.2-23.8 s |
+| Before dual ToR: same, GR off | 5-8% | 7.8-8.6 s |
 
-- With GR off the outage is the hold time (9 s): the leaf only notices when
-  keepalives stop, because the rack segment (bridge) stays up.
-- With GR on the leaf keeps the stale route for another `restartTimeSeconds`.
-- Only the share of flows hashed to the failed node is affected (two proxies,
-  so about half of the new connections during the window). The share varies
-  with how the fabric hashes flows across leaves (one or two proxies per leaf).
+- **A whole ToR is the easy case.** The spines see the links go down and drop
+  that ToR from every ECMP group at once; the nodes see carrier loss and stop
+  using that next hop (`ignore_routes_with_linkdown=1`). The rack keeps
+  working through its other ToR, BGP sessions to it stay up, and the API
+  server's node IP stays reachable through the per-node `/32`.
+- **A single cable is bounded by BGP timers.** The ToR's segment (a bridge)
+  stays up while other servers are on it, so the ToR only notices when the
+  hold time (9 s) expires and then keeps the routes for the graceful-restart
+  time (15 s). Only flows the fabric hashes to that ToR for that node fail -
+  12-13% here, against 18-31% when the node had no second path.
+- **When the cable is the only one on the segment**, the bridge goes down with
+  it, the next hop becomes unreachable and the ToR withdraws the routes
+  immediately. Routed (non-bridged) server ports on real switches behave the
+  same way, which removes the timer-bound window without BFD.
 
+## Changing a BGP peer config through Git
 ## Changing a BGP peer config through Git
 
 Toggling `gracefulRestart` in the `CiliumBGPPeerConfig` (Argo CD sync) resets
@@ -117,7 +137,11 @@ config changes per rack instead of one cluster-wide object when GR is off.
 | 3 | Argo CD would show Cilium OutOfSync forever | `tls.auto.method: helm` renders new certificates each time | `cronJob` + pre-seeded shared `cilium-ca`; two renders now identical |
 | 4 | Adopting Cilium rolled the agents once | Helmfile used Helm 3.19; Argo CD 3.6 renders with Helm 4.3.3. Same inputs, different `cilium-configmap-checksum` (values, kube version and API list ruled out) | Accepted (one rolling restart). To avoid it, bootstrap with the same Helm major as Argo CD |
 | 5 | Both edge proxies on one node; an uplink failure took the Gateway down completely (131/146 failed) | Preferred anti-affinity is only a hint; ETP=Local plus a dead uplink keeps the pod Ready | Hard `topologySpreadConstraints` per Gateway (`matchLabelKeys`), zone spread preferred |
-| 6 | After the uplink came back, ~50% of flows still failed | Kernel deletes routes via an interface when it goes down; static routes are not restored on link up | Test re-applies routes; on bare metal let networkd/netplan own them |
+| 6 | After the uplink came back, ~50% of flows still failed | Kernel deletes routes via an interface set administratively down; static routes are not restored on link up | Let networkd/netplan own them on bare metal; the test now pulls the cable at the ToR, which keeps the routes |
 | 7 | Changing datapath mode on a live cluster crash-looped agents | Cilium refuses to start with endpoints of another datapath mode | Drain or rebuild nodes when switching veth <-> netkit |
 | 8 | Bandwidth manager disabled at runtime | `net.core.default_qdisc` is not per network namespace | Off in the lab (`containerNodes`), on for bare metal |
 | 9 | Grafana OutOfSync after every Git change | Chart renders a random admin password and a matching `checksum/secret` pod annotation on each render | `ignoreDifferences` on the Secret data and the Deployment annotation; pod survives new revisions |
+| 10 | Node IP `/32` announced by Cilium was "inaccessible" on every ToR | BGP session sourced from the node IP; FRR refuses a route whose next hop is the route itself ("prefix loops through itself"). The same next hop was valid for the PodCIDR | Sessions from a separate link address (`10.81.<rack>.<host>`), node IP on `node0` |
+| 11 | cilium-agent crash-looped on the management node | Node IP only on `node0`: "unable to determine direct routing device" | Node IP also as `/32` on each private uplink |
+| 12 | ops -> c1 ops Gateway failed every time (ICMP time exceeded from leaf2b); c1 ClusterMesh not connected | `devices: [eth0, prv0, pub+]` left `prv1` without Cilium's BPF program; LB traffic hashed onto it was routed back to the ToR in a loop | `devices: [eth0, prv+, pub+]`, rolled out through Argo CD |
+| 13 | `just up` refused to deploy after renaming the routers | `containerlab destroy -t` only removes nodes still in the topology file | `just lab down` also destroys by lab name |

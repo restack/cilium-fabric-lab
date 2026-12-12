@@ -26,6 +26,8 @@ up:
 [group('lab')]
 down:
     containerlab destroy -t fabric.clab.yml --cleanup
+    # Also remove containers of routers or nodes renamed in the plan since deploy
+    -containerlab destroy --name {{LAB}} 2>/dev/null
 
 [group('lab')]
 inspect:
@@ -35,7 +37,7 @@ inspect:
 kubeconfig:
     ./scripts/kubeconfig.sh
 
-# Run vtysh on a router, e.g. just lab vtysh border "show ip route vrf public"
+# Run vtysh on a router, e.g. just lab vtysh border1 "show ip route vrf public"
 [group('debug')]
 vtysh router cmd="show bgp vrf all summary":
     docker exec clab-{{LAB}}-{{router}} vtysh -c "{{cmd}}"

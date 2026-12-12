@@ -8,21 +8,24 @@ Authoritative source: [`lab/plan.yaml`](../lab/plan.yaml). This page explains it
 |-------|---------------|-----|
 | `192.168.200.0/24` | management (docker bridge) | containerlab OOB, kubectl from the host |
 | `10.255.0.0/24` | underlay | Router loopbacks / VTEPs |
-| `10.80.<rack>.0/24` | private | Rack segment on `prv0`; `.1` = leaf, `.11+` = nodes (Kubernetes node IPs) |
-| `10.89.0.0/24` | private | Ops zone on the border leaf (`ops` host = `.10`, management cluster `c0-cp` = `.11`) |
+| `10.80.<rack>.0/24` | private | Node IPs (Kubernetes InternalIP) on `node0` (+ `/32` on `prv0`/`prv1`), announced per node by Cilium; `.1` / `.2` = ToR a / b, advertised as a whole for bootstrap |
+| `10.81.<rack>.0/24` | private | Rack link segment on `prv0` / `prv1`: BGP session source of each node (`.11+`), ToR a = `.1`, ToR b = `.2`; not advertised (`10.81.9.0/24` = border rack) |
+| `10.89.0.0/24` | private | Node IPs of the border rack: `ops` host = `.10`, management cluster `c0-cp` = `.11` |
 | `10.90.<n>.0/24` | private | Internal LB pools: `.1` c1, `.2` c2, `.3` c0 (ClusterMesh API, ops Gateway, metrics) |
 | `10.101.0.0/16`, `10.102.0.0/16`, `10.103.0.0/16` | private | PodCIDRs of c1 / c2 / c0 (`/24` per node) |
 | `10.211.0.0/16`, `10.212.0.0/16`, `10.213.0.0/16` | none | Service CIDRs of c1 / c2 / c0 (never routed) |
-| `198.18.<rack>.0/24` | public | Rack segment on `pub0` |
+| `198.18.<rack>.0/24` | public | Rack segment on `pub0` / `pub1` (edge nodes only); not advertised, used for BGP peering |
 | `198.19.<cluster>.0/24` | public | Public LB pool |
-| `203.0.113.0/24` | public | "Internet" behind the border (`client` = `.10`) |
+| `203.0.113.0/24` | public | "Internet" in the border rack (`client` = `.10`) |
 
 Aggregates the design relies on:
 
-- `10.64.0.0/10` (node static route via `prv0`) covers node IPs, ops,
-  internal LB IPs and every PodCIDR.
-- `10.100.0.0/14` (`ipv4NativeRoutingCIDR`) covers every cluster's PodCIDR, so
-  cross-cluster pod traffic is never masqueraded.
+- `10.64.0.0/10` (node static route, ECMP over `prv0` and `prv1`) covers node
+  IPs, ops, internal LB IPs and every PodCIDR.
+- `10.64.0.0/10` is also `ipv4NativeRoutingCIDR`: pod traffic to anything in
+  VRF private (other clusters' pods, node IPs, LB IPs, ops) is never
+  masqueraded.
+- `10.100.0.0/14` covers every cluster's PodCIDR (leaf prefix filter).
 - The host already uses `10.42.0.0/16`, `10.142.0.0/16`, `172.16-24.x` and
   `100.64.0.0/10` (Tailscale); the plan avoids all of them.
 
@@ -31,7 +34,12 @@ Aggregates the design relies on:
 | Who | ASN |
 |-----|-----|
 | spine1, spine2 | 65000 (shared, so a spine never re-advertises a leaf route to the other spine) |
-| leaf1 / leaf2 / leaf3 / border | 65101 / 65102 / 65103 / 65104 |
+| leaf1a / leaf1b, leaf2a / leaf2b, leaf3a / leaf3b | 65111 / 65112, 65121 / 65122, 65131 / 65132 |
+| border1 / border2 | 65191 / 65192 |
+
+Each ToR has its own ASN. With a shared ASN per rack, a ToR would reject its
+twin's routes as an AS-path loop and could not reach a server whose cable to
+it is down (it would need `allowas-in`).
 | cluster c0 node (management) | 64600 |
 | cluster c1 nodes | 64601 |
 | cluster c2 nodes | 64602 |
@@ -44,19 +52,38 @@ Aggregates the design relies on:
 | c1 | 10.90.1.10 | 198.19.1.10 | 10.90.1.20 | - |
 | c2 | 10.90.2.10 | 198.19.2.10 | 10.90.2.20 | - |
 
+## Racks and ToRs
+
+| Rack | ToR a (`.1`) | ToR b (`.2`) | VTEPs | mgmt |
+|------|--------------|--------------|-------|------|
+| rack1 | leaf1a | leaf1b | 10.255.0.11 / .12 | 192.168.200.11 / .12 |
+| rack2 | leaf2a | leaf2b | 10.255.0.21 / .22 | 192.168.200.13 / .14 |
+| rack3 | leaf3a | leaf3b | 10.255.0.31 / .32 | 192.168.200.15 / .16 |
+| border | border1 | border2 | 10.255.0.91 / .92 | 192.168.200.17 / .18 |
+
+Both ToRs of a rack carry the same segment prefixes, each on its own bridge
+(nothing is stretched). A server reaches ToR a (`.1`) through `prv0`/`pub0`
+and ToR b (`.2`) through `prv1`/`pub1`.
+
 ## Nodes
 
-| Node | Cluster | Rack / leaf | `prv0` (node IP) | `pub0` | mgmt |
-|------|---------|-------------|------------------|--------|------|
-| c0-cp | c0 (server) | border / border | 10.89.0.11 | - | 192.168.200.121 |
-| c1-cp | c1 (server) | rack1 / leaf1 | 10.80.1.11 | - | 192.168.200.101 |
-| c1-w1 | c1 (edge) | rack1 / leaf1 | 10.80.1.12 | 198.18.1.12 | 192.168.200.102 |
-| c1-w2 | c1 (edge) | rack2 / leaf2 | 10.80.2.11 | 198.18.2.11 | 192.168.200.103 |
-| c2-cp | c2 (server) | rack3 / leaf3 | 10.80.3.11 | - | 192.168.200.111 |
-| c2-w1 | c2 (edge) | rack3 / leaf3 | 10.80.3.12 | 198.18.3.12 | 192.168.200.112 |
-| c2-w2 | c2 (edge) | rack2 / leaf2 | 10.80.2.12 | 198.18.2.12 | 192.168.200.113 |
+| Node | Cluster | Rack | Node IP (`node0`) | Private link (`prv0` + `prv1`) | Public link (`pub0` + `pub1`) | mgmt |
+|------|---------|------|-------------------|--------------------------------|-------------------------------|------|
+| c0-cp | c0 (server) | border | 10.89.0.11 | 10.81.9.11 | - | 192.168.200.121 |
+| c1-cp | c1 (server) | rack1 | 10.80.1.11 | 10.81.1.11 | - | 192.168.200.101 |
+| c1-w1 | c1 (edge) | rack1 | 10.80.1.12 | 10.81.1.12 | 198.18.1.12 | 192.168.200.102 |
+| c1-w2 | c1 (edge) | rack2 | 10.80.2.11 | 10.81.2.11 | 198.18.2.11 | 192.168.200.103 |
+| c2-cp | c2 (server) | rack3 | 10.80.3.11 | 10.81.3.11 | - | 192.168.200.111 |
+| c2-w1 | c2 (edge) | rack3 | 10.80.3.12 | 10.81.3.12 | 198.18.3.12 | 192.168.200.112 |
+| c2-w2 | c2 (edge) | rack2 | 10.80.2.12 | 10.81.2.12 | 198.18.2.12 | 192.168.200.113 |
 
-Only edge nodes have `pub0` (two per workload cluster, in different racks).
+The node IP is not the BGP session source: FRR refuses a `/32` whose next hop
+is the `/32` itself, so sessions run from the link address (design decisions
+#28). The public side announces no node address, so it needs no split.
+
+Only edge nodes have public uplinks (two per workload cluster, in different
+racks). The `client` and `ops` hosts are dual-homed the same way (`eth1` to
+border1, `eth2` to border2) but run no BGP.
 
 rack2 hosts nodes of both clusters, which exercises multi-tenant leaves
 (two client ASNs on the same dynamic-neighbor range).
@@ -66,7 +93,7 @@ rack2 hosts nodes of both clusters, which exercises multi-tenant leaves
 | Link | MTU |
 |------|-----|
 | spine-leaf | 9216 |
-| leaf-server, L3VNI devices | 9000 |
+| ToR-server, L3VNI devices | 9000 |
 
 9000 + 50 bytes of VXLAN fits in 9216. Verified with a DF ping of 9000 bytes
 from `ops` to a node in another rack.

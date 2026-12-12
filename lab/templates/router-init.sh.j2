@@ -29,6 +29,10 @@ sysctl -qw net.ipv4.conf.all.rp_filter=0
 sysctl -qw net.ipv4.conf.default.rp_filter=0
 # 5-tuple ECMP hashing so flows spread across servers and spines
 sysctl -qw net.ipv4.fib_multipath_hash_policy=1
+# Servers have no connected subnet, so traffic between two servers of a rack
+# hairpins through the ToR. Never tell them to bypass it with a redirect.
+sysctl -qw net.ipv4.conf.all.send_redirects=0
+sysctl -qw net.ipv4.conf.default.send_redirects=0
 sysctl -qw net.ipv4.tcp_l3mdev_accept=1
 sysctl -qw net.ipv4.udp_l3mdev_accept=1
 
@@ -54,10 +58,15 @@ ip link set vni{{ vrf.vni }} type bridge_slave neigh_suppress on learning off
 ip link set vni{{ vrf.vni }} up
 ip link set br{{ vrf.vni }} up
 
-# Rack-local {{ vrf.name }} segment {{ seg.gateway }} (not stretched across leaves)
+# Rack {{ vrf.name }} segment, this ToR's address {{ seg.gateway }}. The rack's
+# other ToR has the same prefix on its own bridge: nothing is stretched.
 ip link add seg-{{ vrf.name }} type bridge
 ip link set seg-{{ vrf.name }} master {{ vrf.name }} mtu {{ fabric.hostMtu }}
 ip addr add {{ seg.gateway }} dev seg-{{ vrf.name }}
+{% if seg.nodeIPs %}
+# Node IPs answer ARP on any uplink, so the rack is reachable before BGP is up
+ip addr add {{ seg.nodeIPs.gateway }} dev seg-{{ vrf.name }}
+{% endif %}
 {% for p in seg.ports %}
 ip link set {{ p }} master seg-{{ vrf.name }}
 ip link set {{ p }} up

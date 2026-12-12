@@ -25,16 +25,19 @@ cluster:
 {% for k, v in c.gatewayIPs.items() %}
     {{ k }}: {{ v }}
 {% endfor %}
-  # One CiliumBGPClusterConfig per rack: nodes peer with their own leaf.
+  # BGP per rack: every node peers with both ToRs of its rack.
   racks:
 {% for rack in c.racks %}
     - name: {{ rack.name }}
-      leaf: {{ rack.leaf }}
-      leafASN: {{ rack.leafASN }}
-      publicPeer: {{ rack.publicPeer if rack.hasEdge else "null" }}
-      privatePeer: {{ rack.privatePeer }}
       edgeNodes: {{ rack.hasEdge | lower }}
       privateOnlyNodes: {{ rack.hasCore | lower }}
+      tors:
+{% for t in rack.tors %}
+        - name: {{ t.name }}
+          asn: {{ t.asn }}
+          privatePeer: {{ t.private }}
+          publicPeer: {{ t.public if rack.hasEdge else "null" }}
+{% endfor %}
 {% endfor %}
 
 argocd:

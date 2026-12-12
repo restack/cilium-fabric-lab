@@ -15,9 +15,9 @@ their own. The split is enforced in three independent places:
 - **Cilium:** two `CiliumBGPPeerConfig`s, each bound to its own
   `CiliumBGPAdvertisement` by label. The public peer only gets public LB IPs;
   the private peer gets PodCIDRs and internal LB IPs.
-- **Leaf ingress filter:** the leaf accepts only PodCIDR `/24`s and LB `/32`s
-  from the allowed ranges, with a max-prefix limit. A misconfigured node cannot
-  hijack fabric routes. Nothing is advertised back to the nodes.
+- **Leaf ingress filter:** the leaf accepts only PodCIDR `/24`s, LB `/32`s and
+  node IP `/32`s of its own rack, with a max-prefix limit. A misconfigured node
+  cannot hijack fabric routes. Nothing is advertised back to the nodes.
 
 `verify.sh` checks that VRF public carries no `10/8` prefix and VRF private no
 public LB prefix, and that the external client cannot reach pod IPs or the ops
@@ -25,27 +25,32 @@ Gateway.
 
 ### 2. BGP v2 API, one ClusterConfig per rack, dynamic neighbors - done
 The legacy `CiliumBGPPeeringPolicy` is not used; everything is `cilium.io/v2`.
-Nodes select their rack's config by `topology.kubernetes.io/zone`, and leaves
-accept sessions from anywhere in the rack segment (`bgp listen range`). The
+Nodes select their rack's config by `topology.kubernetes.io/zone` (one peer
+per ToR), and leaves accept sessions from anywhere in the rack segment
+(`bgp listen range`). The
 number of BGP objects grows with racks, not nodes, and adding a node needs no
 switch change - the "same operating model at scale" requirement.
 
 ### 3. L3-only racks, nothing stretched - done
-Rack segments are local to one leaf; EVPN is used only for VRF/L3VNI (type-5).
-No L2 VNIs, no MAC mobility, no ARP suppression edge cases.
+Each ToR's rack segment is its own L2 domain; the two ToRs of a rack use the
+same prefix, but nothing is bridged between them. EVPN is used only for
+VRF/L3VNI (type-5). No L2 VNIs, no MAC mobility, no ARP suppression edge cases.
 
 ### 4. How nodes reach remote PodCIDRs - done
 Cilium's BGP control plane advertises only; it never imports routes. With
 `autoDirectNodeRoutes: false` the node still needs a path to every remote
 PodCIDR (pitfall 1 in the design goals). Each node carries a
-single static aggregate (`10.64.0.0/10 via <rack private gateway>`); the fabric
+single static aggregate (`10.64.0.0/10`, ECMP over both ToRs); the fabric
 holds the specifics. Node-to-node and API reachability therefore never depend
 on Cilium, which is what makes it safe to let Argo CD manage Cilium.
 
 These routes must be owned by the host network manager (systemd-networkd,
-netplan): the kernel drops routes through an interface when it goes down and
-does not restore them on link up. In the lab, a flapped `pub0` silently lost
-its route and blackholed half of the Gateway traffic until it was re-applied.
+netplan): the kernel drops routes through an interface when it is set
+administratively down and does not restore them on link up. In the lab, a
+flapped `pub0` silently lost its route and blackholed half of the Gateway
+traffic until it was re-applied. A lost carrier (cable, optic, ToR) keeps the
+routes and only marks the next hop dead (`ignore_routes_with_linkdown=1`), so
+traffic moves to the other ToR and comes back by itself.
 
 ### 5. Maglev consistent hashing - done
 With ECMP, a node failure re-hashes flows to other nodes. Maglev makes every
@@ -55,20 +60,23 @@ the same backend after the re-hash (matters for `externalTrafficPolicy: Cluster`
 ### 6. Graceful restart vs failover time - measured
 Graceful restart keeps leaf routes while a cilium-agent restarts, which happens
 on every Cilium upgrade, and makes peer-config changes nearly hitless. The
-cost shows up when a node or uplink really fails. Measured (one of two edge
-proxies loses its public uplink, new connection every 200 ms):
+cost shows up when a node or a single cable really fails. Measured (new
+connection every 200 ms to a Gateway with two edge proxies):
 
-| GR | Failed new connections | Reconverged after |
-|----|------------------------|-------------------|
-| 15 s (default) | 18-20% | ~22 s (hold 9 s + restart 15 s) |
-| off | 5-8% | ~8 s (hold time) |
+| Failure | GR | Failed new connections | Reconverged after |
+|---------|----|------------------------|-------------------|
+| Single-homed node loses its public uplink (before #27) | 15 s (default) | 18-31% | ~22 s (hold 9 s + restart 15 s) |
+| Same | off | 5-8% | ~8 s (hold time) |
+| Dual-homed node loses one of its two public cables | 15 s | 12-13% | 21-23 s |
+| A whole ToR powers off | 15 s | 0-1 of ~145 | <= 0.1 s (spines and nodes see link down; GR not involved) |
 
 Changing a `CiliumBGPPeerConfig` resets every session at once: 1 failed
 request with GR, a ~1.6 s full outage without. Default stays at 15 s because
 Cilium is upgraded often; tune it with `cilium.bgpGracefulRestartSeconds` in
 the plan. BFD is not available in Cilium's BGP control plane, so faster
-detection needs physical link-down on the leaf port (real NICs) or a shorter
-hold time.
+detection needs physical link-down on the leaf port (routed server ports on
+real switches; measured 0 failures when the cable was the only one on its
+segment) or a shorter hold time.
 
 ### 7. Weighted ECMP - option
 ECMP is per next hop: a leaf with one node gets the same share as a leaf with
@@ -228,8 +236,8 @@ namespaces are hidden from other clusters but still routable on this fabric.
 ### 25. Public NIC only on edge nodes - done
 Large operators keep most servers off the public network and terminate
 internet traffic on a small set of edge / load-balancer nodes. Here only nodes
-marked `edge: true` in the plan get `pub0`, a public BGP session and the label
-`fabric.lab/edge=true`:
+marked `edge: true` in the plan get public uplinks (`pub0`/`pub1`, one per
+ToR), public BGP sessions and the label `fabric.lab/edge=true`:
 
 - per rack, two mutually exclusive `CiliumBGPClusterConfig`s: `<rack>`
   (private-only nodes) and `<rack>-edge` (both VRFs), selected by the label
@@ -242,7 +250,8 @@ marked `edge: true` in the plan get `pub0`, a public BGP session and the label
 Physically separate NIC groups per traffic class (bond0 / bond1 with LACP to a
 switch pair) remain common in enterprise IDCs for compliance; where that is
 not required, one NIC pair with VRF / VLAN sub-interfaces gives the same
-logical separation at half the hardware.
+logical separation at half the hardware. Link redundancy is a separate axis,
+covered by #27.
 
 ### 26. Nested Cilium needs the node cgroup - done
 With nodes as containers, cilium-agent auto-mounted cgroup2 inside its own
@@ -251,3 +260,65 @@ sent ClusterIP traffic untranslated out of the node. Fix (as on kind):
 `cgroup.autoMount.enabled: false`, `cgroup.hostRoot: /sys/fs/cgroup`, rendered
 only when `cilium.containerNodes: true`. Found by listing cgroup BPF
 attachments with `bpftool cgroup tree` from the host.
+
+### 27. Dual ToR with L3 ECMP instead of MLAG/LACP - done
+Every rack has two ToR leaves. A server has one routed uplink per ToR and VRF
+(`prv0`/`prv1`, edge nodes also `pub0`/`pub1`) and runs BGP to both; there is
+no bond, no MLAG and no peer link between the ToRs.
+
+- **Both directions are ECMP.** Cilium announces PodCIDR, LB IPs and the node
+  IP to both ToRs, so the fabric spreads traffic over both. The node's static
+  routes have one next hop per ToR, hashed on the 5-tuple.
+- **The ToRs know nothing about each other.** Each has its own ASN, its own
+  L2 domain and its own BGP sessions. A ToR can be upgraded, rebooted or
+  replaced without coordinating with its twin; there is no MLAG split-brain
+  and no LACP state to keep in sync.
+- **Failure handling is plain routing.** A dead ToR is detected by the spines
+  (link down, BFD) and removed from every ECMP group within a second. On the
+  node a lost carrier marks that next hop dead at once
+  (`ignore_routes_with_linkdown=1`); `fib_multipath_use_neigh=1` also skips a
+  next hop whose neighbor stopped answering.
+- **Per-cable failure is still bounded by BGP timers.** When only one cable
+  dies, the ToR at the other end notices when the hold time expires and then
+  keeps the routes for the graceful-restart time (#6). Cilium has no BFD.
+  Traffic the fabric hashes to that ToR is lost until then; traffic hashed to
+  the other ToR is not affected.
+- **Cost:** two ToR ports per server and VRF instead of one bond, and every
+  rack needs two ToRs (the border rack included). In return the ToRs can be
+  simpler fixed-config L3 switches.
+
+MLAG/EVPN multihoming (ESI-LAG) is the alternative when servers cannot route:
+it keeps an L2 bond on the server but moves the complexity into the switches.
+Kubernetes nodes running Cilium BGP can route, so plain L3 is the simpler
+choice.
+
+### 28. Node IP on a dummy interface, BGP from a link address - done (finding)
+The node IP must not depend on either uplink, or a single cable failure would
+cut it off. It lives on a dummy interface `node0` (and, as a `/32`, on every
+private uplink so Cilium finds its direct-routing device and NodePort SNAT
+address). Cilium announces it with an `Interface` advertisement. Three things
+did not work on the way there:
+
+- **Session from the node IP.** FRR refuses a route whose next hop is the
+  route itself ("prefix loops through itself"), so a `/32` announced over a
+  session sourced from that same address is invalid on every ToR. The BGP
+  sessions therefore run from a separate link address (`10.81.<rack>.<host>`)
+  and the node IP keeps its own prefix (`10.80.<rack>.<host>`).
+- **Node IP on `node0` only.** cilium-agent refuses to start ("unable to
+  determine direct routing device") when no Cilium device holds the node IP.
+  Pinning `directRoutingDevice` to one uplink would leave that device with
+  only the link address, which the fabric does not route, for NodePort SNAT, hence the `/32` on every uplink
+  (with it, Cilium's `node-addresses` table marks the node IP as primary and
+  NodePort address on `prv0` and `prv1`).
+- **`devices: [eth0, prv0, pub+]`.** Traffic the fabric hashed onto `prv1`
+  reached a device without Cilium's BPF program, so LB IPs were not served
+  there; the kernel routed the packets back to the ToR until the TTL ran out
+  (ICMP time exceeded from the ToR). Cilium's `devices` now uses `prv+` and
+  `pub+`.
+
+Bootstrap does not depend on BGP: both ToRs also own an address in the rack's
+node IP prefix and advertise it, so a node answers ARP and is reachable before
+Cilium runs. The per-node `/32`s from Cilium are more specific and take over
+as soon as they exist. `ipv4NativeRoutingCIDR` covers the whole private world
+(`10.64.0.0/10`), so pod traffic to node IPs keeps the pod IP instead of being
+masqueraded to a link address that only one ToR can deliver.

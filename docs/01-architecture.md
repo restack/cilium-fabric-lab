@@ -16,7 +16,8 @@ below are exported from it with `docs/tools/export-diagrams.py`.
  Phase 1  bootstrap/  Helmfile per cluster: Cilium, cilium-fabric (BGP/LB IPAM),
                       Argo CD on the hub (c0). Everything Argo CD itself depends on.
  ───────────────────────────────────────────────────────────────────────────
- Phase 0  lab/        containerlab: FRR EVPN/VXLAN leaf-spine + K3s nodes
+ Phase 0  lab/        containerlab: FRR EVPN/VXLAN leaf-spine, two ToRs per
+                      rack, K3s nodes dual-homed to both
                       (stands in for racks, cabling and the switch team)
 ```
 
@@ -28,7 +29,7 @@ per-cluster Cilium values and the Argo CD cluster list from it.
 
 | Cluster | Role | Where | Runs | In ClusterMesh |
 |---------|------|-------|------|----------------|
-| `c0` | management | ops zone behind the border leaf, VRF private only (no `pub0`) | Argo CD hub, VictoriaMetrics, Grafana, ops Gateway | no |
+| `c0` | management | ops zone in the border rack, VRF private only (no public uplinks) | Argo CD hub, VictoriaMetrics, Grafana, ops Gateway | no |
 | `c1` | workload | rack1 + rack2; edge nodes `c1-w1`, `c1-w2` | edge + ops Gateways, applications | yes |
 | `c2` | workload | rack3 + rack2; edge nodes `c2-w1`, `c2-w2` | edge + ops Gateways, applications | yes |
 
@@ -58,7 +59,8 @@ What keeps working when something fails:
 | `c0` (management cluster) down | Deployments, drift repair, central metrics and dashboards | All user traffic, cross-cluster traffic, ClusterMesh, each cluster's own Cilium and BGP |
 | One cluster's `clustermesh-apiserver` down | New updates from that cluster (new pods, new services) | Traffic to remote endpoints already known: every cluster's KVStoreMesh keeps a cached copy (`clustermesh.cacheTTL: 0s`, never revoked). The loss itself is only noticed when the etcd session times out (minutes) |
 | A whole workload cluster down | Its own services | The other cluster; global services fail over to the surviving cluster's backends |
-| A node's public uplink down | New connections hashed to that node until the leaf withdraws its routes (hold time + graceful restart) | Everything else; other nodes keep advertising the LB IPs |
+| One ToR down (power, crash, reboot) | At most a request in flight (0-1 of ~145 measured): the spines drop it from every ECMP group, nodes stop using the dead next hop | Every node of the rack through the other ToR (node IPs, PodCIDRs, LB IPs) |
+| One cable down (ToR alive) | Flows the fabric hashes to that ToR for that node, until the ToR withdraws its routes (hold time + graceful restart) | The same node through its other cable; every other node |
 | Cilium broken on a cluster | That cluster's pod networking | Node and API reachability (static routes, node IPs), so `c0` can still repair it |
 
 Why the mesh scales: without KVStoreMesh every agent on every node opens a
@@ -80,44 +82,60 @@ Gateways and `c1` still reached `c2` backends from its cache.
 
 ![Network topology](images/topology.svg)
 
-Each leaf has two VRFs, each mapped to an L3VNI (symmetric IRB, EVPN type-5):
+Every rack has two ToR leaves (`leaf1a`/`leaf1b`, ..., `border1`/`border2`),
+each with its own ASN. Each ToR has two VRFs, each mapped to an L3VNI
+(symmetric IRB, EVPN type-5):
 
-| VRF | L3VNI | Rack segment | Carries |
-|-----|-------|--------------|---------|
-| `public` | 50001 | `198.18.<rack>.0/24` on `pub0` | Public LB IPs (`198.19.0.0/16`), the "internet" (`203.0.113.0/24`) |
-| `private` | 50002 | `10.80.<rack>.0/24` on `prv0` | Node IPs, PodCIDRs (`10.100.0.0/14`), internal LB IPs (`10.90.0.0/16`), ops (`10.89.0.0/24`) |
+| VRF | L3VNI | Rack segment (same prefix on both ToRs) | Carries |
+|-----|-------|------------------------------------------|---------|
+| `public` | 50001 | `198.18.<rack>.0/24` on `pub0` / `pub1` | Public LB IPs (`198.19.0.0/16`), the "internet" (`203.0.113.0/24`) |
+| `private` | 50002 | links `10.81.<rack>.0/24` + node IPs `10.80.<rack>.0/24` on `prv0` / `prv1` | Node IPs, PodCIDRs (`10.100.0.0/14`), internal LB IPs (`10.90.0.0/16`), ops (`10.89.0.0/24`) |
 
-Segments are rack-local (nothing is stretched). Leaves accept server sessions
-as BGP dynamic neighbors on each segment, so adding a node needs no switch
-change. Inbound prefix lists only accept what a server may own (PodCIDR /24s,
-LB /32s) and nothing is sent back to servers.
+Each ToR's segment is its own L2 domain (nothing is stretched, no MLAG).
+Leaves accept server sessions as BGP dynamic neighbors on each segment, so
+adding a node needs no switch change. Inbound prefix lists only accept what a
+server may own (PodCIDR /24s, LB /32s, its rack's node IP /32s) and nothing is
+sent back to servers.
 
 ## Nodes
 
 ```
-   K3s node (container)                        leaf
-  ┌──────────────────────────────┐
-  │ eth0  192.168.200.x  mgmt     │──── docker bridge (OOB, image pulls, kubectl)
-  │ pub0  198.18.r.x/24  ─────────┼──── seg-public  (VRF public)  BGP: LB IPs
-  │ prv0  10.80.r.x/24   ─────────┼──── seg-private (VRF private) BGP: PodCIDR, internal LB
-  │       node IP = prv0          │
-  │ routes: 10.64.0.0/10 via prv0 gw, 203.0.113.0/24 via pub0 gw, default via eth0
-  └──────────────────────────────┘
+   K3s node (container)                                ToR a        ToR b
+  ┌───────────────────────────────────────────┐
+  │ eth0   192.168.200.x       mgmt            │── docker bridge (OOB, image pulls, kubectl)
+  │ node0  10.80.r.x/32        node IP (dummy) │   announced by Cilium to both ToRs
+  │ prv0   10.81.r.x + node IP ────────────────┼── leafNa  VRF private  BGP: node IP, PodCIDR, internal LB
+  │ prv1   10.81.r.x + node IP ────────────────┼────────────── leafNb   (same, second session)
+  │ pub0   198.18.r.x ─────────────────────────┼── leafNa  VRF public   BGP: public LB IPs   (edge only)
+  │ pub1   198.18.r.x ─────────────────────────┼────────────── leafNb   (same)               (edge only)
+  │ routes: 10.64.0.0/10 src node IP, ECMP via leafNa + leafNb (prv0, prv1)
+  │         203.0.113.0/24 ECMP via pub0 + pub1; default via eth0
+  └───────────────────────────────────────────┘
 ```
 
-- The Kubernetes node IP is the private address, so kubelet, the API server,
+- **Dual-homed, routed, no bond.** Each uplink is a plain L3 link to one ToR
+  with its own BGP session. Traffic is ECMP in both directions; losing a ToR
+  or a cable only removes one next hop (design decisions #27).
+- **The node IP belongs to no link.** It sits on the dummy `node0` and, as a
+  `/32`, on every private uplink; Cilium announces it as a `/32` to both ToRs.
+  Sessions run from a separate link address because FRR refuses a `/32` whose
+  next hop is itself (design decisions #28). Both ToRs also advertise the
+  rack's whole node IP prefix, so nodes are reachable before Cilium runs.
+- The Kubernetes node IP is the private one, so kubelet, the API server,
   ClusterMesh and pod traffic all use the east-west network.
 - Cilium never installs node routes (`autoDirectNodeRoutes: false`) and its BGP
   control plane does not import routes. Nodes reach every private destination
-  through one static aggregate towards their rack gateway; the fabric holds the
+  through one static aggregate, ECMP over both ToRs; the fabric holds the
   specific routes. This covers pitfall 1 in the design goals (Cilium does not
   import routes) and keeps node-to-node reachability independent of Cilium.
-- `pub0` only routes the "internet" prefix. In a real IDC that is the default
-  route; here the default stays on the management NIC so images can be pulled.
-- **Only edge nodes have `pub0`** (two per workload cluster, in different
-  racks). Control-plane nodes, other workers and `c0` are private-only, so the
-  public attack surface is a handful of nodes. Cilium's `devices` uses the
-  wildcard `pub+`, so one values file fits both kinds of node.
+- `pub0`/`pub1` only route the "internet" prefix. In a real IDC that is the
+  default route; here the default stays on the management NIC so images can be
+  pulled.
+- **Only edge nodes have public uplinks** (two per workload cluster, in
+  different racks). Control-plane nodes, other workers and `c0` are
+  private-only, so the public attack surface is a handful of nodes. Cilium's
+  `devices` uses the wildcards `prv+` and `pub+`, so one values file fits both
+  kinds of node.
 - Edge nodes carry the label `fabric.lab/edge=true`; public Gateway proxies
   and `externalTrafficPolicy: Local` Services are pinned to them. A public
   Service with `externalTrafficPolicy: Cluster` may have backends anywhere:
@@ -130,7 +148,7 @@ LB /32s) and nothing is sent back to servers.
 | `kubeProxyReplacement` | `true` | eBPF service LB, required for netkit and BPF host routing |
 | `routingMode` | `native` | Fabric already provides the overlay |
 | `autoDirectNodeRoutes` | `false` | Routes come from the fabric |
-| `ipv4NativeRoutingCIDR` | `10.100.0.0/14` | Covers both clusters, so cross-cluster pod traffic is not masqueraded |
+| `ipv4NativeRoutingCIDR` | `10.64.0.0/10` | The whole private world (PodCIDRs, node IPs, LB IPs, ops): never masqueraded, so return traffic follows per-node routes on both ToRs |
 | `bpf.datapathMode` | `netkit` | Pod egress stays in the pod netns (kernel >= 6.8) |
 | `bpf.masquerade` | `true` | BPF host routing |
 | `loadBalancer.algorithm` | `maglev` | Same backend choice on every node, so ECMP re-hashing does not break flows |
@@ -146,11 +164,11 @@ BGP resources (`cilium-fabric` release):
 | Resource | Purpose |
 |----------|---------|
 | `CiliumLoadBalancerIPPool public` / `internal` | Per-VRF LB IP pools, selected by Service label `bgp.fabric.lab/exposure` |
-| `CiliumBGPAdvertisement private` | PodCIDR + internal LB IPs |
+| `CiliumBGPAdvertisement private` | Node IP (`Interface` `node0`), PodCIDR, internal LB IPs |
 | `CiliumBGPAdvertisement public` | Public LB IPs only |
 | `CiliumBGPPeerConfig public` / `private` | 3s/9s timers, graceful restart 15s, each bound to its advertisement |
-| `CiliumBGPClusterConfig <rack>` | Private-only nodes of the rack (`fabric.lab/edge` absent) peer on VRF private |
-| `CiliumBGPClusterConfig <rack>-edge` | Edge nodes of the rack peer on both VRFs |
+| `CiliumBGPClusterConfig <rack>` | Private-only nodes of the rack (`fabric.lab/edge` absent) peer with both ToRs on VRF private |
+| `CiliumBGPClusterConfig <rack>-edge` | Edge nodes of the rack peer with both ToRs on both VRFs (four sessions) |
 
 ## Traffic paths
 
@@ -158,22 +176,26 @@ North-south (`client` -> `198.19.1.10`, edge Gateway on c1):
 
 ![North-south path](images/topology-north-south.svg)
 
-1. Border leaf, VRF public: `198.19.1.10/32` has ECMP next hops = VTEPs of
-   leaves whose nodes run an edge Envoy pod (ETP=Local).
-2. VXLAN (L3VNI 50001) to that leaf, which ECMPs across its local edge nodes.
-3. Edge node `pub0` -> Cilium BPF service LB -> local Envoy pod (no SNAT, client IP kept).
-4. Envoy -> podinfo backend: pod-to-pod over `prv0` (native routing, VRF private),
-   possibly in the other cluster through the global service.
-5. Reply leaves via `pub0` (route to `203.0.113.0/24`).
+1. Border ToR, VRF public: `198.19.1.10/32` has ECMP next hops = VTEPs of
+   both ToRs of every rack whose edge nodes run an Envoy pod (ETP=Local).
+2. VXLAN (L3VNI 50001) to that ToR, which ECMPs across its local edge nodes.
+3. Edge node `pub0` or `pub1` -> Cilium BPF service LB -> local Envoy pod (no
+   SNAT, client IP kept).
+4. Envoy -> podinfo backend: pod-to-pod over `prv0`/`prv1` (native routing,
+   VRF private), possibly in the other cluster through the global service.
+5. Reply leaves via `pub0` or `pub1` (ECMP route to `203.0.113.0/24`).
 
 East-west (pod on c1-w2 -> pod on c2-cp):
 
 ![East-west path](images/topology-east-west.svg)
 
-1. netkit -> BPF host routing -> FIB lookup: `10.64.0.0/10 via 10.80.2.1 dev prv0`.
-2. leaf2 VRF private: `10.102.x.0/24` via VTEP 10.255.0.13 (learned from c2-cp over BGP).
-3. VXLAN (L3VNI 50002) -> leaf3 -> c2-cp `prv0` -> pod. No NAT, identity-aware
-   policy still applies because ClusterMesh shares identities.
+1. netkit -> BPF host routing -> FIB lookup: `10.64.0.0/10`, one of two next
+   hops by 5-tuple hash (`10.81.2.1 dev prv0` or `10.81.2.2 dev prv1`).
+2. leaf2a or leaf2b, VRF private: `10.102.x.0/24` via VTEPs 10.255.0.31 and
+   .32 (both ToRs of rack3 learned it from c2-cp over BGP).
+3. VXLAN (L3VNI 50002) -> leaf3a or leaf3b -> c2-cp `prv0` or `prv1` -> pod.
+   No NAT, identity-aware policy still applies because ClusterMesh shares
+   identities.
 
 Control planes (ClusterMesh, Argo CD on c0 -> spoke APIs, metrics to c0)
 never leave VRF private:

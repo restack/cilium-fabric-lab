@@ -18,21 +18,26 @@ cluster:
     internal: 10.90.3.0/24
   gatewayIPs:
     ops: 10.90.3.20
-  # One CiliumBGPClusterConfig per rack: nodes peer with their own leaf.
+  # BGP per rack: every node peers with both ToRs of its rack.
   racks:
     - name: border
-      leaf: border
-      leafASN: 65104
-      publicPeer: null
-      privatePeer: 10.89.0.1
       edgeNodes: false
       privateOnlyNodes: true
+      tors:
+        - name: border1
+          asn: 65191
+          privatePeer: 10.81.9.1
+          publicPeer: null
+        - name: border2
+          asn: 65192
+          privatePeer: 10.81.9.2
+          publicPeer: null
 
 argocd:
   hub: true
 
 mesh:
   member: false
-  nativeRoutingCIDR: 10.100.0.0/14
+  nativeRoutingCIDR: 10.64.0.0/10
   peers:
     []

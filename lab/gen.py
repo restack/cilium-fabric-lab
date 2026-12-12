@@ -27,17 +27,12 @@ TEMPLATES = LAB_DIR / "templates"
 # ranges never collide for up to 9 attachments per VRF and leaf.
 PORT_BLOCK = {0: "1", 1: "2", 2: "3"}
 
+# Server uplink names per VRF: one per ToR of the rack, numbered from 0.
+NIC_PREFIX = {"public": "pub", "private": "prv"}
+
 
 class PlanError(ValueError):
     pass
-
-
-def _host_address(network: str, host: int) -> str:
-    net = ipaddress.ip_network(network)
-    addr = net.network_address + host
-    if addr not in net or addr in (net.network_address, net.broadcast_address):
-        raise PlanError(f"host .{host} is outside {network}")
-    return f"{addr}/{net.prefixlen}"
 
 
 def build_model(plan: dict[str, Any]) -> dict[str, Any]:
@@ -46,14 +41,49 @@ def build_model(plan: dict[str, Any]) -> dict[str, Any]:
     vrfs = fabric["vrfs"]
     vrf_index = {v["name"]: i for i, v in enumerate(vrfs)}
     spines = fabric["spines"]
-    leaves = fabric["leaves"]
-    leaf_by_name = {leaf["name"]: leaf for leaf in leaves}
+    racks = fabric["racks"]
+    rack_by_name = {rack["name"]: rack for rack in racks}
     links: list[dict[str, Any]] = []
 
     for spine in spines:
         spine["role"] = "spine"
         spine["fabricPorts"] = []
         spine["serverFacing"] = False
+
+    # Leaves are the ToRs of every rack, in plan order. ToR n of a rack owns
+    # address .n in each rack segment.
+    leaves: list[dict[str, Any]] = []
+    for rack in racks:
+        if not rack["tors"]:
+            raise PlanError(f"{rack['name']}: a rack needs at least one ToR")
+        rack["usedHosts"] = set()
+        for index, leaf in enumerate(rack["tors"], start=1):
+            leaf["rack"] = rack["name"]
+            leaf["segments"] = {}
+            for vrf in vrfs:
+                if vrf["name"] not in rack["segments"]:
+                    raise PlanError(f"{rack['name']}: missing segment for VRF {vrf['name']}")
+                rseg = rack["segments"][vrf["name"]]
+                net = ipaddress.ip_network(rseg["prefix"])
+                address = net.network_address + index
+                seg = {
+                    "network": str(net),
+                    "address": str(address),
+                    "gateway": f"{address}/{net.prefixlen}",
+                    "advertise": rseg["advertise"],
+                    "nodeIPs": None,
+                    "ports": [],
+                    "bgp": False,  # True once a Kubernetes node peers on this segment
+                }
+                if "nodeIPs" in rseg:
+                    nodes = ipaddress.ip_network(rseg["nodeIPs"])
+                    seg["nodeIPs"] = {
+                        "network": str(nodes),
+                        "address": str(nodes.network_address + index),
+                        "gateway": f"{nodes.network_address + index}/{nodes.prefixlen}",
+                    }
+                leaf["segments"][vrf["name"]] = seg
+            leaves.append(leaf)
 
     for i, leaf in enumerate(leaves, start=1):
         leaf["role"] = "leaf"
@@ -70,32 +100,65 @@ def build_model(plan: dict[str, Any]) -> dict[str, Any]:
                     "mtu": fabric["fabricMtu"],
                 }
             )
-        for vrf in vrfs:
-            seg = leaf["segments"][vrf["name"]]
-            gw = ipaddress.ip_interface(seg["gateway"])
-            seg["network"] = str(gw.network)
-            seg["address"] = str(gw.ip)
-            seg["ports"] = []
-            seg["bgp"] = False  # True once a Kubernetes node peers on this segment
+        # `rack` in the server prefix filter is this leaf's own rack node IPs
+        leaf["serverPrefixFilter"] = {}
+        for vrf, filters in fabric["serverPrefixFilter"].items():
+            rules = []
+            for f in filters:
+                if f["prefix"] == "rack":
+                    if not leaf["segments"][vrf]["nodeIPs"]:
+                        raise PlanError(f"{leaf['name']}: `rack` in serverPrefixFilter.{vrf} needs nodeIPs")
+                    f = {**f, "prefix": leaf["segments"][vrf]["nodeIPs"]["network"]}
+                rules.append(f)
+            leaf["serverPrefixFilter"][vrf] = rules
 
-    def attach(leaf_name: str, vrf: str, owner: str, owner_port: str, host: int) -> dict[str, str]:
-        if leaf_name not in leaf_by_name:
-            raise PlanError(f"{owner}: unknown leaf {leaf_name}")
-        leaf = leaf_by_name[leaf_name]
-        seg = leaf["segments"][vrf]
-        port = f"eth{PORT_BLOCK[vrf_index[vrf]]}{len(seg['ports']) + 1}"
-        seg["ports"].append(port)
-        links.append(
-            {
-                "a": f"{owner}:{owner_port}",
-                "b": f"{leaf_name}:{port}",
-                "mtu": fabric["hostMtu"],
-            }
-        )
-        address = _host_address(seg["network"], host)
-        if address.split("/")[0] == seg["address"]:
-            raise PlanError(f"{owner}: address collides with {leaf_name} gateway")
-        return {"address": address, "gateway": seg["address"], "leafPort": port}
+    def attach(rack_name: str, vrf: str, owner: str, nics: list[str], host: int) -> dict[str, Any]:
+        """Cable `owner` to every ToR of its rack: nics[n] goes to ToR n.
+
+        Returns the link address (`ip`, on every uplink), the node IP from the
+        rack's nodeIPs (`nodeIP`, None without) and one uplink per ToR.
+        """
+        if rack_name not in rack_by_name:
+            raise PlanError(f"{owner}: unknown rack {rack_name}")
+        rack = rack_by_name[rack_name]
+        tors = rack["tors"]
+        if host <= len(tors):
+            raise PlanError(f"{owner}: host .{host} collides with a ToR address in {rack_name}")
+        if (vrf, host) in rack["usedHosts"]:
+            raise PlanError(f"{owner}: host .{host} is already used in {rack_name}/{vrf}")
+        rack["usedHosts"].add((vrf, host))
+        net = ipaddress.ip_network(tors[0]["segments"][vrf]["network"])
+        address = net.network_address + host
+        if address not in net or address in (net.network_address, net.broadcast_address):
+            raise PlanError(f"{owner}: host .{host} is outside {net}")
+        node_ip = None
+        if tors[0]["segments"][vrf]["nodeIPs"]:
+            nodes = ipaddress.ip_network(tors[0]["segments"][vrf]["nodeIPs"]["network"])
+            node_ip = nodes.network_address + host
+            if node_ip in (nodes.network_address, nodes.broadcast_address) or node_ip not in nodes:
+                raise PlanError(f"{owner}: host .{host} is outside {nodes}")
+        uplinks = []
+        for leaf, nic in zip(tors, nics, strict=True):
+            seg = leaf["segments"][vrf]
+            port = f"eth{PORT_BLOCK[vrf_index[vrf]]}{len(seg['ports']) + 1}"
+            seg["ports"].append(port)
+            links.append({"a": f"{owner}:{nic}", "b": f"{leaf['name']}:{port}", "mtu": fabric["hostMtu"]})
+            uplinks.append(
+                {
+                    "nic": nic,
+                    "leaf": leaf["name"],
+                    "leafPort": port,
+                    "gateway": seg["address"],
+                    # hosts without BGP sit in nodeIPs and use the ToR address there
+                    "hostGateway": seg["nodeIPs"]["address"] if seg["nodeIPs"] else seg["address"],
+                }
+            )
+        return {
+            "ip": str(address),
+            "nodeIP": str(node_ip) if node_ip else None,
+            "hostIP": str(node_ip or address),
+            "uplinks": uplinks,
+        }
 
     native = ipaddress.ip_network(plan["mesh"]["nativeRoutingCIDR"])
     k8s_nodes: list[dict[str, Any]] = []
@@ -113,33 +176,44 @@ def build_model(plan: dict[str, Any]) -> dict[str, Any]:
         if cluster["mesh"] and "clustermeshIP" not in cluster:
             raise PlanError(f"{cluster['name']}: mesh clusters need clustermeshIP")
 
-        racks: dict[str, dict[str, Any]] = {}
+        racks_of_cluster: dict[str, dict[str, Any]] = {}
         servers = [n for n in cluster["nodes"] if n["role"] == "server"]
         if len(servers) != 1:
             raise PlanError(f"{cluster['name']}: exactly one server node is supported")
         for node in cluster["nodes"]:
             node["cluster"] = cluster["name"]
-            leaf = leaf_by_name[node["leaf"]]
-            leaf["serverFacing"] = True
-            node["rack"] = leaf["rack"]
-            # Only edge nodes get a north-south NIC (pub0); everything else is
+            rack_name = node["rack"]
+            if rack_name not in rack_by_name:
+                raise PlanError(f"{node['name']}: unknown rack {rack_name}")
+            tors = rack_by_name[rack_name]["tors"]
+            nics = {vrf: [f"{prefix}{i}" for i in range(len(tors))] for vrf, prefix in NIC_PREFIX.items()}
+            # Only edge nodes get north-south uplinks; everything else is
             # private-only, which keeps the public attack surface to a few nodes.
             node["edge"] = bool(node.get("edge", False))
             if node["edge"]:
-                node["public"] = attach(node["leaf"], "public", node["name"], "pub0", node["host"])
-                leaf["segments"]["public"]["bgp"] = True
+                node["public"] = attach(rack_name, "public", node["name"], nics["public"], node["host"])
+                for leaf in tors:
+                    leaf["segments"]["public"]["bgp"] = True
             else:
                 node["public"] = None
-            node["private"] = attach(node["leaf"], "private", node["name"], "prv0", node["host"])
-            leaf["segments"]["private"]["bgp"] = True
-            rack = racks.setdefault(
-                leaf["rack"],
+            node["private"] = attach(rack_name, "private", node["name"], nics["private"], node["host"])
+            if not node["private"]["nodeIP"]:
+                raise PlanError(f"{node['name']}: rack {rack_name} has no private nodeIPs")
+            for leaf in tors:
+                leaf["segments"]["private"]["bgp"] = True
+            rack = racks_of_cluster.setdefault(
+                rack_name,
                 {
-                    "name": leaf["rack"],
-                    "leaf": leaf["name"],
-                    "leafASN": leaf["asn"],
-                    "publicPeer": leaf["segments"]["public"]["address"],
-                    "privatePeer": leaf["segments"]["private"]["address"],
+                    "name": rack_name,
+                    "tors": [
+                        {
+                            "name": leaf["name"],
+                            "asn": leaf["asn"],
+                            "public": leaf["segments"]["public"]["address"],
+                            "private": leaf["segments"]["private"]["address"],
+                        }
+                        for leaf in tors
+                    ],
                     "hasEdge": False,
                     "hasCore": False,
                 },
@@ -156,11 +230,11 @@ def build_model(plan: dict[str, Any]) -> dict[str, Any]:
             if len(edge_nodes) < 2 or len({n["rack"] for n in edge_nodes}) < 2:
                 raise PlanError(f"{cluster['name']}: a public Gateway needs >= 2 edge nodes in >= 2 racks")
         server = servers[0]
-        cluster["apiServerHost"] = server["private"]["address"].split("/")[0]
+        cluster["apiServerHost"] = server["private"]["nodeIP"]
         cluster["apiServerMgmt"] = server["mgmt"]
         cluster["clusterDNS"] = str(ipaddress.ip_network(cluster["serviceCIDR"]).network_address + 10)
         cluster["server"] = server["name"]
-        cluster["racks"] = list(racks.values())
+        cluster["racks"] = list(racks_of_cluster.values())
         cluster["versions"] = {**plan["versions"], **cluster.get("versions", {})}
         cluster["kubeContext"] = f"{plan['lab']['name']}-{cluster['name']}"
 
@@ -186,7 +260,9 @@ def build_model(plan: dict[str, Any]) -> dict[str, Any]:
 
     hosts: list[dict[str, Any]] = []
     for host in plan.get("hosts", []):
-        host["link"] = attach(host["leaf"], host["vrf"], host["name"], "eth1", host["host"])
+        tors = rack_by_name[host["rack"]]["tors"] if host["rack"] in rack_by_name else []
+        nics = [f"eth{i + 1}" for i in range(len(tors))]
+        host["link"] = attach(host["rack"], host["vrf"], host["name"], nics, host["host"])
         hosts.append(host)
 
     for leaf in leaves:
@@ -204,6 +280,7 @@ def build_model(plan: dict[str, Any]) -> dict[str, Any]:
         "fabric": fabric,
         "vrfs": vrfs,
         "spines": spines,
+        "racks": racks,
         "leaves": leaves,
         "routers": spines + leaves,
         "clusters": plan["clusters"],

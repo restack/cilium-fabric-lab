@@ -5,7 +5,10 @@
 #   - mesh failover    : marks podinfo pods unready via /readyz/disable
 #   - resilience       : pauses the management cluster and stops one
 #                        clustermesh-apiserver (skip with --quick)
-#   - uplink failover  : takes one node's pub0 down for ~40s (skip with --quick)
+#   - cable failover   : pulls one edge node's public cable at its ToR for
+#                        ~40s (skip with --quick)
+#   - ToR failover     : powers off one ToR (all ports down) for ~30s
+#                        (skip with --quick)
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -31,37 +34,65 @@ kc() { kubectl --context "${LAB}-$1" "${@:2}"; }
 on_client() { docker exec "clab-${LAB}-client" "$@"; }
 on_ops() { docker exec "clab-${LAB}-ops" "$@"; }
 
-# plan facts as "<kind> <fields...>" rows
+# plan facts as "<kind> <fields...>" rows, from the same model gen.py renders
 plan() {
-  python3 - "${ROOT}/lab/plan.yaml" <<'PY'
-import sys, yaml
-p = yaml.safe_load(open(sys.argv[1]))
-for s in p["fabric"]["spines"]:
-    print("router", s["name"], len(p["fabric"]["leaves"]))
-for l in p["fabric"]["leaves"]:
-    servers = sum(1 for c in p["clusters"] for n in c["nodes"] if n["leaf"] == l["name"])
-    public = sum(1 for c in p["clusters"] for n in c["nodes"]
-                 if n["leaf"] == l["name"] and n.get("edge", False))
-    print("router", l["name"], len(p["fabric"]["spines"]))
-    print("leaf", l["name"], l["loopback"], public, servers)
-for c in p["clusters"]:
-    mesh = c.get("mesh", c.get("role", "workload") == "workload")
+  python3 - "${ROOT}" <<'PY2'
+import sys
+sys.path.insert(0, f"{sys.argv[1]}/lab")
+import yaml
+from gen import build_model
+m = build_model(yaml.safe_load(open(f"{sys.argv[1]}/lab/plan.yaml")))
+for s in m["spines"]:
+    print("router", s["name"], len(m["leaves"]))
+for l in m["leaves"]:
+    nodes = [n for n in m["k8sNodes"] if n["rack"] == l["rack"]]
+    print("router", l["name"], len(m["spines"]))
+    print("leaf", l["name"], l["loopback"], l["rack"], sum(n["edge"] for n in nodes), len(nodes))
+for r in m["racks"]:
+    print("rack", r["name"], *(t["loopback"] for t in r["tors"]))
+for c in m["clusters"]:
     gw = c.get("gatewayIPs", {})
     print("cluster", c["name"], len(c["nodes"]), gw.get("edge", "-"), gw.get("ops", "-"),
-          "mesh" if mesh else "nomesh", " ".join(n["name"] for n in c["nodes"]))
-print("hub", p["gitops"]["hub"])
-PY
+          "mesh" if c["mesh"] else "nomesh", " ".join(n["name"] for n in c["nodes"]))
+    print("apiserver", c["name"], c["apiServerHost"], c["server"])
+leaf = {l["name"]: l for l in m["leaves"]}
+for n in m["k8sNodes"]:
+    # a leaf outside the node's rack sees it only through the fabric
+    vantage = next(l["name"] for l in m["leaves"] if l["rack"] != n["rack"])
+    print("node", n["name"], n["cluster"], n["rack"], n["private"]["nodeIP"],
+          "edge" if n["edge"] else "core", len(n["private"]["uplinks"]), vantage)
+    for vrf in ("public", "private"):
+        for u in (n[vrf] or {}).get("uplinks", []):
+            # last field: how many cables share that ToR segment (bridge)
+            print("uplink", n["name"], vrf, u["nic"], u["leaf"], u["leafPort"],
+                  len(leaf[u["leaf"]]["segments"][vrf]["ports"]))
+for h in m["hosts"]:
+    print("host", h["name"], h["link"]["uplinks"][0]["leaf"], h["link"]["hostIP"])
+print("hub", m["gitops"]["hub"])
+PY2
 }
-PLAN="$(plan)"
+PLAN="$(plan)" || { echo "cannot read the plan" >&2; exit 1; }
 CLUSTERS=$(awk '$1=="cluster"{print $2}' <<<"${PLAN}")
 MESH=$(awk '$1=="cluster" && $6=="mesh"{print $2}' <<<"${PLAN}")
 HUB=$(awk '$1=="hub"{print $2}' <<<"${PLAN}")
+BORDER=$(awk '$1=="host" && $2=="client"{print $3}' <<<"${PLAN}")   # ToR the client hangs off
 W1=$(head -1 <<<"${MESH}")             # first workload cluster
 W2=$(sed -n 2p <<<"${MESH}")           # second workload cluster
-vtep_of_leaf() { awk -v l="$1" '$1=="leaf" && $2==l {print $3}' <<<"${PLAN}"; }
+vteps_of_rack() { awk -v r="$1" '$1=="rack" && $2==r {for (i = 3; i <= NF; i++) print $i}' <<<"${PLAN}" | sort | tr '\n' ' '; }
 edge_ip() { awk -v c="$1" '$1=="cluster" && $2==c {print $4}' <<<"${PLAN}"; }
 ops_ip() { awk -v c="$1" '$1=="cluster" && $2==c {print $5}' <<<"${PLAN}"; }
 nodes_of() { awk -v c="$1" '$1=="cluster" && $2==c {for (i = 7; i <= NF; i++) print $i}' <<<"${PLAN}"; }
+node_field() { awk -v n="$1" -v f="$2" '$1=="node" && $2==n {print $f}' <<<"${PLAN}"; }   # 3 cluster 4 rack 5 ip 6 kind 7 tors
+# sessions <cluster> <node> <vrf>: established BGP sessions of a node in a VRF
+sessions() {
+  kc "$1" get ciliumbgpnodeconfig "$2" -o json 2>/dev/null \
+    | jq --arg v "-$3" '[.status.bgpInstances[]?.peers[]? | select((.name | endswith($v)) and .peeringState == "established")] | length'
+}
+# nexthops <router> <vrf> <prefix>: sorted next hops of the selected route
+nexthops() {
+  vtysh "$1" "show ip route vrf $2 $3 json" \
+    | jq -r '.[] | .[] | select(.selected == true) | .nexthops[]?.ip' | sort -u | tr '\n' ' '
+}
 info "hub ${HUB}; workload clusters: $(tr '\n' ' ' <<<"${MESH}")"
 
 probe_global() { # probe_global <cluster>: 30 requests to the global podinfo service
@@ -97,7 +128,7 @@ while read -r _ router want; do
 done < <(awk '$1=="router"' <<<"${PLAN}")
 
 section "Fabric: server BGP sessions per VRF (dynamic neighbors)"
-while read -r _ leaf _ public servers; do
+while read -r _ leaf _ _ public servers; do
   [[ "${servers}" == "0" ]] && continue
   for vrf in public private; do
     want="${servers}"
@@ -110,23 +141,24 @@ while read -r _ leaf _ public servers; do
 done < <(awk '$1=="leaf"' <<<"${PLAN}")
 
 # ---------------------------------------------------------------------------
-section "Edge nodes: only they have a public NIC and a public BGP session"
+section "Edge nodes: only they have public uplinks and public BGP sessions"
 for c in ${CLUSTERS}; do
   edges=$(kc "${c}" get nodes -l fabric.lab/edge=true -o jsonpath='{.items[*].metadata.name}')
   racks=$(kc "${c}" get nodes -l fabric.lab/edge=true -o jsonpath='{range .items[*]}{.metadata.labels.topology\.kubernetes\.io/zone}{"\n"}{end}' | sort -u | grep -c .)
+  pub_nodes=""
   for n in $(nodes_of "${c}"); do
-    has_pub=no
-    docker exec "clab-${LAB}-${n}" ip link show pub0 >/dev/null 2>&1 && has_pub=yes
+    nics=$(docker exec "clab-${LAB}-${n}" ls /sys/class/net | grep -c '^pub[0-9]')
     is_edge=no
     grep -qw "${n}" <<<"${edges}" && is_edge=yes
-    if [[ "${has_pub}" == "${is_edge}" ]]; then pass "${c}/${n}: edge=${is_edge}, pub0=${has_pub}"; else fail "${c}/${n}: edge=${is_edge} but pub0=${has_pub}"; fi
+    want=0
+    [[ "${is_edge}" == "yes" ]] && want=$(node_field "${n}" 7)
+    if [[ "${nics}" == "${want}" ]]; then pass "${c}/${n}: edge=${is_edge}, ${nics} public uplinks"; else fail "${c}/${n}: edge=${is_edge} but ${nics} public uplinks"; fi
+    [[ "$(sessions "${c}" "${n}" public)" -gt 0 ]] && pub_nodes="${pub_nodes} ${n}"
   done
-  pub_peers=$(cilium --context "${LAB}-${c}" bgp peers 2>/dev/null \
-    | awk '$1 !~ /^[0-9]/ && $1!="Node" {node=$1} /198\.18\./ {print node}' | sort -u | tr '\n' ' ')
-  if [[ "$(tr ' ' '\n' <<<"${pub_peers}" | grep . | sort)" == "$(tr ' ' '\n' <<<"${edges}" | grep . | sort)" ]]; then
-    pass "${c}: public BGP sessions only from edge nodes [${pub_peers% }]"
+  if [[ "$(tr ' ' '\n' <<<"${pub_nodes}" | grep . | sort)" == "$(tr ' ' '\n' <<<"${edges}" | grep . | sort)" ]]; then
+    pass "${c}: public BGP sessions only from edge nodes [${pub_nodes# }]"
   else
-    fail "${c}: public sessions [${pub_peers% }] != edge nodes [${edges}]"
+    fail "${c}: public sessions [${pub_nodes# }] != edge nodes [${edges}]"
   fi
   if grep -qx "${c}" <<<"${MESH}"; then
     if [[ $(wc -w <<<"${edges}") -ge 2 && "${racks}" -ge 2 ]]; then pass "${c}: $(wc -w <<<"${edges}") edge nodes in ${racks} racks"; else fail "${c}: edge nodes not spread (${edges} / ${racks} racks)"; fi
@@ -136,6 +168,29 @@ for c in ${CLUSTERS}; do
     if [[ "${off}" == "0" ]]; then pass "${c}: ETP=Local echo pods only on edge nodes"; else fail "${c}: ${off} echo pods off edge nodes"; fi
   fi
 done
+
+# ---------------------------------------------------------------------------
+section "Dual ToR: every node is cabled and peered to both ToRs of its rack"
+while read -r _ n c rack ip kind tors vantage; do
+  want_pub=0
+  [[ "${kind}" == "edge" ]] && want_pub="${tors}"
+  prv=$(sessions "${c}" "${n}" private)
+  pub=$(sessions "${c}" "${n}" public)
+  if [[ "${prv}" == "${tors}" && "${pub}" == "${want_pub}" ]]; then
+    pass "${n}: ${prv}/${tors} private, ${pub}/${want_pub} public sessions"
+  else
+    fail "${n}: ${prv}/${tors} private, ${pub}/${want_pub} public sessions"
+  fi
+  want=$(vteps_of_rack "${rack}")
+  got=$(nexthops "${vantage}" private "${ip}/32")
+  cidr=$(kc "${c}" get ciliumnode "${n}" -o jsonpath='{.spec.ipam.podCIDRs[0]}')
+  got_pod=$(nexthops "${vantage}" private "${cidr}")
+  if [[ "${got}" == "${want}" && "${got_pod}" == "${want}" ]]; then
+    pass "${n}: node IP ${ip}/32 and PodCIDR ${cidr} ECMP over both ${rack} ToRs at ${vantage}"
+  else
+    fail "${n}: at ${vantage} node IP via [${got% }], PodCIDR via [${got_pod% }], want [${want% }]"
+  fi
+done < <(awk '$1=="node"' <<<"${PLAN}")
 
 # ---------------------------------------------------------------------------
 section "Clusters"
@@ -157,8 +212,8 @@ done
 
 # ---------------------------------------------------------------------------
 section "Route separation at the border (north-south vs east-west)"
-pub="$(vtysh border 'show ip route vrf public json')"
-prv="$(vtysh border 'show ip route vrf private json')"
+pub="$(vtysh "${BORDER}" 'show ip route vrf public json')"
+prv="$(vtysh "${BORDER}" 'show ip route vrf private json')"
 leak_pub=$(jq '[keys[] | select(startswith("10."))] | length' <<<"${pub}")
 leak_prv=$(jq '[keys[] | select(startswith("198.19."))] | length' <<<"${prv}")
 if [[ "${leak_pub}" == "0" ]]; then pass "VRF public carries no private prefixes"; else fail "VRF public leaks ${leak_pub} private prefixes"; fi
@@ -171,18 +226,17 @@ for c in ${CLUSTERS}; do
   if [[ "${missing}" == "0" ]]; then pass "${c}: every node PodCIDR is in VRF private"; else fail "${c}: ${missing} PodCIDRs missing from VRF private"; fi
 done
 
-section "externalTrafficPolicy=Local: only leaves with ready endpoints attract traffic"
+section "externalTrafficPolicy=Local: only ToRs of nodes with ready endpoints attract traffic"
 for c in ${MESH}; do
   ip=$(kc "${c}" -n demo get svc echo -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
   want=$(for node in $(kc "${c}" -n demo get pods -l app.kubernetes.io/name=echo -o jsonpath='{.items[*].spec.nodeName}'); do
-    vtep_of_leaf "$(kc "${c}" get node "${node}" -o jsonpath='{.metadata.labels.fabric\.lab/leaf}')"
-  done | sort -u | tr '\n' ' ')
-  got=$(vtysh border "show ip route vrf public ${ip}/32 json" \
-    | jq -r '.[] | .[] | .nexthops[]?.ip' | sort -u | tr '\n' ' ')
+    vteps_of_rack "$(node_field "${node}" 4)" | tr ' ' '\n'
+  done | grep . | sort -u | tr '\n' ' ')
+  got=$(nexthops "${BORDER}" public "${ip}/32")
   if [[ -n "${got}" && "${got}" == "${want}" ]]; then
-    pass "${c} echo ${ip}: border next hops [${got% }] == leaves hosting echo pods"
+    pass "${c} echo ${ip}: ${BORDER} next hops [${got% }] == ToRs of nodes hosting echo pods"
   else
-    fail "${c} echo ${ip}: border next hops [${got% }] != expected [${want% }]"
+    fail "${c} echo ${ip}: ${BORDER} next hops [${got% }] != expected [${want% }]"
   fi
 done
 
@@ -318,70 +372,150 @@ if [[ "${QUICK}" == "false" ]]; then
   expect "${W1} <-> ${W2} ClusterMesh reconnected" cilium --context "${LAB}-${W1}" clustermesh status --wait --wait-duration 2m
 
   # ---------------------------------------------------------------------------
-  section "Failover: lose one node's public uplink"
-  gw=$(edge_ip "${W1}")
-  node=$(kc "${W1}" -n envoy-gateway-system get pods -l gateway.envoyproxy.io/owning-gateway-name=edge \
-    -o jsonpath='{.items[0].spec.nodeName}')
-  leaf=$(kc "${W1}" get node "${node}" -o jsonpath='{.metadata.labels.fabric\.lab/leaf}')
-  gr=$(kc "${W1}" get ciliumbgppeerconfig public -o jsonpath='{.spec.gracefulRestart.restartTimeSeconds}')
-  [[ "$(kc "${W1}" get ciliumbgppeerconfig public -o jsonpath='{.spec.gracefulRestart.enabled}')" == "true" ]] || gr=0
-  probe_gw() { # probe_gw <seconds>: new connection every 200ms -> "ok bad last_fail_epoch"
-    on_client python3 -c '
+  # probe <host> <seconds> <curl args...>: a new connection every 200ms,
+  # prints "ok bad last_failure_epoch"
+  probe() {
+    local host="$1" secs="$2"
+    shift 2
+    docker exec "clab-${LAB}-${host}" python3 -c '
 import subprocess, sys, time
-gw, ok, bad, last = sys.argv[1], 0, 0, 0.0
-end = time.time() + float(sys.argv[2])
+secs, args = float(sys.argv[1]), sys.argv[2:]
+ok, bad, last = 0, 0, 0.0
+end = time.time() + secs
 while time.time() < end:
     t = time.time()
-    rc = subprocess.run(["curl", "-s", "-m0.5", "-o", "/dev/null", "-H", "Host: podinfo.fabric.lab", f"http://{gw}/"]).returncode
-    if rc == 0:
+    if subprocess.run(["curl", "-s", "-k", "-m0.5", "-o", "/dev/null", *args]).returncode == 0:
         ok += 1
     else:
         bad, last = bad + 1, t
     time.sleep(0.2)
 print(ok, bad, last)
-' "${gw}" "$1"
+' "${secs}" "$@"
   }
-  read -r ok bad _ < <(probe_gw 5)
+  # outcome <ok> <bad> <last> <t0>: "<failed %> <seconds from t0 to the last failure>"
+  outcome() { python3 -c "import sys; ok, bad, last, t0 = map(float, sys.argv[1:]); print(round(100 * bad / max(1, ok + bad)), f'{(last - t0) if bad else 0:.1f}')" "$@"; }
+  now() { python3 -c 'import time; print(time.time())'; }
+  set_ports() { # set_ports <router> up|down <port>...
+    local router="$1" state="$2"
+    shift 2
+    docker exec "clab-${LAB}-${router}" sh -c "for p in $*; do ip link set \$p ${state}; done"
+  }
+  gw=$(edge_ip "${W1}")
+  NS=(-H 'Host: podinfo.fabric.lab' "http://${gw}/")
+  gr=$(kc "${W1}" get ciliumbgppeerconfig public -o jsonpath='{.spec.gracefulRestart.restartTimeSeconds}')
+  [[ "$(kc "${W1}" get ciliumbgppeerconfig public -o jsonpath='{.spec.gracefulRestart.enabled}')" == "true" ]] || gr=0
+
+  section "Failover: pull one cable (an edge node's public uplink, at its ToR)"
+  # Prefer a cable whose ToR segment has other cables: the bridge stays up, so
+  # the ToR only notices through BGP timers (the general case). A segment with
+  # a single cable goes down with it and the ToR withdraws the routes at once.
+  proxies=$(kc "${W1}" -n envoy-gateway-system get pods -l gateway.envoyproxy.io/owning-gateway-name=edge \
+    -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}')
+  read -r _ node _ nic leaf port shared < <(awk 'NR==FNR {p[$1]=1; next} $1=="uplink" && ($2 in p) && $3=="public"' \
+    <(echo "${proxies}") <(echo "${PLAN}") | sort -k7,7nr | head -1)
+  read -r ok bad _ < <(probe client 5 "${NS[@]}")
   if [[ "${bad}" != "0" ]]; then
     fail "baseline unhealthy before failover (${bad}/$((ok + bad)) failed) - skipping measurement"
   else
-    info "graceful restart ${gr}s; taking ${node}:pub0 (${leaf}) down, new connection every 200ms for 40s"
+    info "graceful restart ${gr}s; pulling ${node}:${nic} (${leaf}:${port}, ${shared} cables on that segment), new connection every 200ms for 40s"
     out="$(mktemp)"
-    probe_gw 40 >"${out}" &
+    probe client 40 "${NS[@]}" >"${out}" &
     loop=$!
     sleep 3
-    t_down=$(python3 -c 'import time; print(time.time())')
-    docker exec "clab-${LAB}-${node}" ip link set pub0 down
+    t0=$(now)
+    set_ports "${leaf}" down "${port}"
     wait "${loop}"
     read -r ok bad last <"${out}"
     rm -f "${out}"
-    # Restore the link and the static routes the kernel dropped with it
-    # (on bare metal, networkd/netplan re-applies them on carrier up).
-    docker exec "clab-${LAB}-${node}" sh -c \
-      'ip link set pub0 up; for p in $PUB_ROUTES; do ip route replace "$p" via "$PUB_GW" dev pub0; done'
-    window=0
-    [[ "${bad}" -gt 0 ]] && window=$(python3 -c "print(f'{${last} - ${t_down}:.1f}')")
-    share=$(python3 -c "print(round(100 * ${bad} / max(1, ${ok} + ${bad})))")
-    info "${ok} ok / ${bad} failed new connections; last failure ${window}s after link down"
+    set_ports "${leaf}" up "${port}"
+    read -r share window < <(outcome "${ok}" "${bad}" "${last}" "${t0}")
+    info "${ok} ok / ${bad} failed new connections; last failure ${window}s after the cable pull"
     if python3 -c "import sys; sys.exit(0 if ${window} < 30 and ${share} < 50 else 1)"; then
-      pass "GR ${gr}s: ${share}% of new connections failed, reconverged ${window}s after the uplink failure"
+      pass "GR ${gr}s: ${share}% of new connections failed, reconverged ${window}s after the cable pull"
     else
-      fail "GR ${gr}s: ${share}% of new connections failed, still failing ${window}s after the uplink failure"
+      fail "GR ${gr}s: ${share}% of new connections failed, still failing ${window}s after the cable pull"
     fi
     restored=false
     for _ in $(seq 1 30); do
-      if cilium --context "${LAB}-${W1}" bgp peers 2>/dev/null \
-        | awk -v n="${node}" '$1==n {cur=1} $1!=n && $1!="" && $1 !~ /^[0-9]/ {cur=0} cur && /198\.18\./ && /established/ {f=1} END {exit !f}'; then
-        restored=true
-        break
-      fi
+      [[ "$(sessions "${W1}" "${node}" public)" == "$(node_field "${node}" 7)" ]] && { restored=true; break; }
       sleep 2
     done
-    read -r ok bad _ < <(probe_gw 5)
+    read -r ok bad _ < <(probe client 5 "${NS[@]}")
     if [[ "${restored}" == "true" && "${bad}" == "0" ]]; then
-      pass "${node} public session re-established and traffic healthy again"
+      pass "${node} public sessions re-established and traffic healthy again"
     else
-      fail "${node} after restore: session=${restored}, ${bad}/$((ok + bad)) failed"
+      fail "${node} after the cable is back: sessions restored=${restored}, ${bad}/$((ok + bad)) failed"
+    fi
+  fi
+
+  # ---------------------------------------------------------------------------
+  read -r _ _ api server < <(awk -v c="${W1}" '$1=="apiserver" && $2==c' <<<"${PLAN}")
+  rack=$(node_field "${server}" 4)
+  tor=$(awk -v r="${rack}" '$1=="leaf" && $4==r {print $2; exit}' <<<"${PLAN}")
+  section "Failover: power off ToR ${tor} (${rack}: ${W1} API server and an edge node)"
+  EW=("https://${api}:6443/version")
+  read -r ok1 bad1 _ < <(probe client 3 "${NS[@]}")
+  read -r ok2 bad2 _ < <(probe ops 3 "${EW[@]}")
+  if [[ "${bad1}" != "0" || "${bad2}" != "0" ]]; then
+    fail "baseline unhealthy before ToR failover (${bad1} north-south, ${bad2} east-west failures) - skipping"
+  else
+    ports=$(docker exec "clab-${LAB}-${tor}" ls /sys/class/net | grep -E '^eth[1-9]' | tr '\n' ' ')
+    info "all ports of ${tor} down for 30s; probing ${gw} from client and ${W1} API ${api} from ops"
+    out1="$(mktemp)"
+    out2="$(mktemp)"
+    probe client 30 "${NS[@]}" >"${out1}" &
+    l1=$!
+    probe ops 30 "${EW[@]}" >"${out2}" &
+    l2=$!
+    sleep 3
+    t0=$(now)
+    set_ports "${tor}" down "${ports}"
+    sleep 12
+    other=0
+    for n in $(awk -v r="${rack}" '$1=="node" && $4==r {print $2}' <<<"${PLAN}"); do
+      c=$(node_field "${n}" 3)
+      [[ "$(sessions "${c}" "${n}" private)" -ge 1 ]] && other=$((other + 1))
+    done
+    wait "${l1}" "${l2}"
+    set_ports "${tor}" up "${ports}"
+    read -r ok bad last <"${out1}"
+    read -r share window < <(outcome "${ok}" "${bad}" "${last}" "${t0}")
+    info "north-south: ${ok} ok / ${bad} failed; last failure ${window}s after power-off"
+    if python3 -c "import sys; sys.exit(0 if ${share} < 10 and ${window} < 5 else 1)"; then
+      pass "north-south through ${gw}: ${share}% failed, last failure ${window}s after ${tor} went down"
+    else
+      fail "north-south through ${gw}: ${share}% failed, last failure ${window}s after ${tor} went down"
+    fi
+    read -r ok bad last <"${out2}"
+    read -r share window < <(outcome "${ok}" "${bad}" "${last}" "${t0}")
+    info "east-west: ${ok} ok / ${bad} failed; last failure ${window}s after power-off"
+    if python3 -c "import sys; sys.exit(0 if ${share} < 10 and ${window} < 5 else 1)"; then
+      pass "east-west to the API server node IP ${api}: ${share}% failed, last failure ${window}s after ${tor} went down"
+    else
+      fail "east-west to the API server node IP ${api}: ${share}% failed, last failure ${window}s after ${tor} went down"
+    fi
+    rm -f "${out1}" "${out2}"
+    want=$(awk -v r="${rack}" '$1=="node" && $4==r' <<<"${PLAN}" | grep -c .)
+    if [[ "${other}" == "${want}" ]]; then pass "all ${want} ${rack} nodes kept a session to the other ToR"; else fail "${other}/${want} ${rack} nodes kept a session to the other ToR"; fi
+
+    restored=false
+    for _ in $(seq 1 45); do
+      up=$(vtysh "${tor}" 'show bgp vrf all summary json' 2>/dev/null \
+        | jq '[.. | objects | select(has("state")) | select(.state == "Established")] | length')
+      json="$(vtysh "${tor}" 'show bgp summary json' 2>/dev/null)"
+      fab=$(jq '[.ipv4Unicast.peers[]? | select(.state=="Established")] | length' <<<"${json}")
+      srv=0
+      for n in $(awk -v r="${rack}" '$1=="node" && $4==r {print $2}' <<<"${PLAN}"); do
+        [[ "$(sessions "$(node_field "${n}" 3)" "${n}" private)" == "$(node_field "${n}" 7)" ]] && srv=$((srv + 1))
+      done
+      [[ "${fab}" == "$(awk -v l="${tor}" '$1=="router" && $2==l {print $3}' <<<"${PLAN}")" && "${srv}" == "${want}" ]] && { restored=true; break; }
+      sleep 2
+    done
+    read -r ok bad _ < <(probe client 5 "${NS[@]}")
+    if [[ "${restored}" == "true" && "${bad}" == "0" ]]; then
+      pass "${tor} back: fabric and server sessions re-established, traffic healthy"
+    else
+      fail "${tor} back: sessions restored=${restored} (${up:-?} established), ${bad}/$((ok + bad)) failed"
     fi
   fi
 fi

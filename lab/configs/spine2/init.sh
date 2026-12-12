@@ -21,6 +21,10 @@ wait_link eth1
 wait_link eth2
 wait_link eth3
 wait_link eth4
+wait_link eth5
+wait_link eth6
+wait_link eth7
+wait_link eth8
 
 sysctl -qw net.ipv4.ip_forward=1
 sysctl -qw net.ipv6.conf.all.forwarding=1
@@ -30,6 +34,10 @@ sysctl -qw net.ipv4.conf.all.rp_filter=0
 sysctl -qw net.ipv4.conf.default.rp_filter=0
 # 5-tuple ECMP hashing so flows spread across servers and spines
 sysctl -qw net.ipv4.fib_multipath_hash_policy=1
+# Servers have no connected subnet, so traffic between two servers of a rack
+# hairpins through the ToR. Never tell them to bypass it with a redirect.
+sysctl -qw net.ipv4.conf.all.send_redirects=0
+sysctl -qw net.ipv4.conf.default.send_redirects=0
 sysctl -qw net.ipv4.tcp_l3mdev_accept=1
 sysctl -qw net.ipv4.udp_l3mdev_accept=1
 
@@ -44,5 +52,13 @@ sysctl -qw net.ipv6.conf.eth3.disable_ipv6=0
 ip link set eth3 up
 sysctl -qw net.ipv6.conf.eth4.disable_ipv6=0
 ip link set eth4 up
+sysctl -qw net.ipv6.conf.eth5.disable_ipv6=0
+ip link set eth5 up
+sysctl -qw net.ipv6.conf.eth6.disable_ipv6=0
+ip link set eth6 up
+sysctl -qw net.ipv6.conf.eth7.disable_ipv6=0
+ip link set eth7 up
+sysctl -qw net.ipv6.conf.eth8.disable_ipv6=0
+ip link set eth8 up
 
 exec "$@"

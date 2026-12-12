@@ -9,7 +9,7 @@
 # Address families
 #   10.0.0.0/8      private (east-west) world   -> VRF "private"
 #   198.18.0.0/15   public  (north-south) world -> VRF "public"
-#   203.0.113.0/24  "internet" behind the border leaf
+#   203.0.113.0/24  "internet" in the border rack
 #   192.168.200/24  out-of-band management (containerlab mgmt bridge)
 
 lab:
@@ -44,7 +44,8 @@ cilium:
   containerNodes: true
   # BGP graceful restart on the node side. Keeps leaf routes through a
   # cilium-agent restart (every upgrade) but adds this many seconds of partial
-  # blackholing when a node or uplink really fails. 0 disables it.
+  # blackholing when a node or a single uplink really fails (a whole ToR
+  # failure is detected by the spines instead). 0 disables it.
   bgpGracefulRestartSeconds: 15
 
 # In-fabric Git server: the IDC is air-gapped, so Argo CD pulls from here.
@@ -82,80 +83,102 @@ fabric:
       loopback: 10.255.0.2
       mgmt: 192.168.200.3
 
-  # Each leaf owns rack-local L3 segments per VRF (nothing is stretched).
-  # `advertise: true` redistributes the connected segment into EVPN type-5.
-  leaves:
-    - name: leaf1
-      asn: 65101
-      loopback: 10.255.0.11
-      mgmt: 192.168.200.11
-      rack: rack1
+  # Every rack has a pair of ToR leaves. Servers are cabled to both with plain
+  # routed links (no MLAG, no LACP) and run BGP to each, so a ToR or a cable
+  # can fail without taking a server off the network. Both the fabric and the
+  # server spread traffic over the two ToRs with ECMP.
+  #
+  # A rack has one segment per VRF with the same prefix on both ToRs: ToR n
+  # owns .n (BGP peer and next hop), a server owns .<host> as a /32 on every
+  # uplink and opens its BGP sessions from it. Each ToR's segment is its own
+  # L2 domain - nothing is stretched. `advertise: true` redistributes the
+  # segment into EVPN type-5.
+  #
+  # `nodeIPs` (private only): a server's node IP .<host> sits on a dummy
+  # interface (node0), not on a link, so it survives the loss of either one.
+  # Cilium announces it as a /32 to both ToRs; FRR would refuse that /32 if
+  # the session ran from the same address (a route may not resolve over
+  # itself), hence the separate link prefix. Both ToRs also own .n of it and
+  # advertise the whole prefix, so a node is reachable by ARP before Cilium
+  # runs (bootstrap).
+  racks:
+    - name: rack1
+      tors:
+        - {name: leaf1a, asn: 65111, loopback: 10.255.0.11, mgmt: 192.168.200.11}
+        - {name: leaf1b, asn: 65112, loopback: 10.255.0.12, mgmt: 192.168.200.12}
       segments:
-        public: {gateway: 198.18.1.1/24, advertise: false}
-        private: {gateway: 10.80.1.1/24, advertise: true}
-    - name: leaf2
-      asn: 65102
-      loopback: 10.255.0.12
-      mgmt: 192.168.200.12
-      rack: rack2
+        public: {prefix: 198.18.1.0/24, advertise: false}
+        private: {prefix: 10.81.1.0/24, advertise: false, nodeIPs: 10.80.1.0/24}
+    - name: rack2
+      tors:
+        - {name: leaf2a, asn: 65121, loopback: 10.255.0.21, mgmt: 192.168.200.13}
+        - {name: leaf2b, asn: 65122, loopback: 10.255.0.22, mgmt: 192.168.200.14}
       segments:
-        public: {gateway: 198.18.2.1/24, advertise: false}
-        private: {gateway: 10.80.2.1/24, advertise: true}
-    - name: leaf3
-      asn: 65103
-      loopback: 10.255.0.13
-      mgmt: 192.168.200.13
-      rack: rack3
+        public: {prefix: 198.18.2.0/24, advertise: false}
+        private: {prefix: 10.81.2.0/24, advertise: false, nodeIPs: 10.80.2.0/24}
+    - name: rack3
+      tors:
+        - {name: leaf3a, asn: 65131, loopback: 10.255.0.31, mgmt: 192.168.200.15}
+        - {name: leaf3b, asn: 65132, loopback: 10.255.0.32, mgmt: 192.168.200.16}
       segments:
-        public: {gateway: 198.18.3.1/24, advertise: false}
-        private: {gateway: 10.80.3.1/24, advertise: true}
+        public: {prefix: 198.18.3.0/24, advertise: false}
+        private: {prefix: 10.81.3.0/24, advertise: false, nodeIPs: 10.80.3.0/24}
+    # Border rack: the "internet", the operator workstation and the
+    # management cluster.
     - name: border
-      asn: 65104
-      loopback: 10.255.0.14
-      mgmt: 192.168.200.14
-      rack: border
+      tors:
+        - {name: border1, asn: 65191, loopback: 10.255.0.91, mgmt: 192.168.200.17}
+        - {name: border2, asn: 65192, loopback: 10.255.0.92, mgmt: 192.168.200.18}
       segments:
-        public: {gateway: 203.0.113.1/24, advertise: true}
-        private: {gateway: 10.89.0.1/24, advertise: true}
+        public: {prefix: 203.0.113.0/24, advertise: true}
+        private: {prefix: 10.81.9.0/24, advertise: false, nodeIPs: 10.89.0.0/24}
 
   # Prefixes a leaf accepts from servers. Anything else is dropped, so a
-  # misbehaving node cannot hijack fabric routes.
+  # misbehaving node cannot hijack fabric routes. `rack` stands for the
+  # leaf's own rack node IPs.
   serverPrefixFilter:
     public:
       - {prefix: 198.19.0.0/16, ge: 32, le: 32}    # public LB IPs
     private:
+      - {prefix: rack, ge: 32, le: 32}             # node IPs of this rack
       - {prefix: 10.100.0.0/14, ge: 24, le: 24}    # PodCIDRs of every cluster
       - {prefix: 10.90.0.0/16, ge: 32, le: 32}     # internal LB IPs
   serverMaxPrefix: 200
 
-# Non-Kubernetes hosts attached to the border leaf.
+# Non-Kubernetes hosts, dual-homed like servers but without BGP: their address
+# (from `nodeIPs` where the VRF has it) sits directly on both uplinks.
 hosts:
   - name: client      # external user on the "internet"
-    leaf: border
+    rack: border
     vrf: public
     host: 10
     mgmt: 192.168.200.20
     routes: [198.19.0.0/16, 10.0.0.0/8]   # 10/8 only to prove isolation
   - name: ops         # operator workstation on the private network
-    leaf: border
+    rack: border
     vrf: private
     host: 10
     mgmt: 192.168.200.21
     routes: [10.64.0.0/10]
 
-# Static routes installed on every Kubernetes node. The default route stays
-# on the management NIC (image pulls); data paths are explicit.
+# Static routes installed on every Kubernetes node, ECMP over both ToRs. The
+# default route stays on the management NIC (image pulls); data paths are
+# explicit.
 serverRoutes:
   private: [10.64.0.0/10]     # node IPs, PodCIDRs, internal LB IPs
   public: [203.0.113.0/24]    # "internet"
 
 mesh:
-  nativeRoutingCIDR: 10.100.0.0/14
+  # Everything in VRF private is routed natively, never masqueraded: PodCIDRs
+  # of every cluster, node IPs, ops and LB IPs. Pod -> node IP traffic (e.g. to
+  # the API server) keeps the pod IP, which every ToR learns per node, instead
+  # of a link address that only one ToR can deliver.
+  nativeRoutingCIDR: 10.64.0.0/10
 
 # The hub is listed first: it is bootstrapped first (CNI + Argo CD).
 clusters:
   # Management cluster: Argo CD hub, metrics store, dashboards. It lives in the
-  # ops zone behind the border leaf, on VRF private only (no pub0, so it is
+  # ops zone in the border rack, on VRF private only (no public NIC, so it is
   # unreachable from the internet by construction), and stays out of the
   # ClusterMesh so workload state and failures never reach it.
   - name: c0
@@ -169,10 +192,12 @@ clusters:
     gatewayIPs:
       ops: 10.90.3.20
     nodes:
-      - {name: c0-cp, role: server, leaf: border, host: 11, mgmt: 192.168.200.121}
+      - {name: c0-cp, role: server, rack: border, host: 11, mgmt: 192.168.200.121}
 
-  # Workload clusters (ClusterMesh members). Only nodes marked `edge: true` get
-  # a public NIC (pub0) and run public Gateways; the rest are private-only.
+  # Workload clusters (ClusterMesh members). Every node has a private uplink to
+  # each ToR of its rack (prv0, prv1). Only nodes marked `edge: true` also get
+  # public uplinks (pub0, pub1) and run public Gateways; the rest are
+  # private-only.
   # A public Gateway needs >= 2 edge nodes in >= 2 racks (checked by gen.py).
   - name: c1
     id: 1
@@ -187,9 +212,9 @@ clusters:
       edge: 198.19.1.10
       ops: 10.90.1.20
     nodes:
-      - {name: c1-cp, role: server, leaf: leaf1, host: 11, mgmt: 192.168.200.101}
-      - {name: c1-w1, role: agent, leaf: leaf1, host: 12, mgmt: 192.168.200.102, edge: true}
-      - {name: c1-w2, role: agent, leaf: leaf2, host: 11, mgmt: 192.168.200.103, edge: true}
+      - {name: c1-cp, role: server, rack: rack1, host: 11, mgmt: 192.168.200.101}
+      - {name: c1-w1, role: agent, rack: rack1, host: 12, mgmt: 192.168.200.102, edge: true}
+      - {name: c1-w2, role: agent, rack: rack2, host: 11, mgmt: 192.168.200.103, edge: true}
 
   - name: c2
     id: 2
@@ -204,6 +229,6 @@ clusters:
       edge: 198.19.2.10
       ops: 10.90.2.20
     nodes:
-      - {name: c2-cp, role: server, leaf: leaf3, host: 11, mgmt: 192.168.200.111}
-      - {name: c2-w1, role: agent, leaf: leaf3, host: 12, mgmt: 192.168.200.112, edge: true}
-      - {name: c2-w2, role: agent, leaf: leaf2, host: 12, mgmt: 192.168.200.113, edge: true}
+      - {name: c2-cp, role: server, rack: rack3, host: 11, mgmt: 192.168.200.111}
+      - {name: c2-w1, role: agent, rack: rack3, host: 12, mgmt: 192.168.200.112, edge: true}
+      - {name: c2-w2, role: agent, rack: rack2, host: 12, mgmt: 192.168.200.113, edge: true}

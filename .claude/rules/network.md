@@ -13,13 +13,33 @@
   - `platform/stacks/00-core/overlays/<cluster>/network.yaml`
   - `platform/gitops/clusters.yaml`, `platform/apps-lab.yaml`
 
+## Dual ToR (racks, uplinks, node IPs)
+
+- Every rack has a ToR pair; a node is cabled to every ToR of its rack
+  (`prv0`/`prv1`, edge nodes also `pub0`/`pub1`) and peers with each. No bonds,
+  no MLAG: redundancy is BGP + ECMP.
+- The node IP lives on the dummy `node0` (plus a `/32` on each private uplink
+  for Cilium's direct-routing device). BGP sessions must run from the link
+  address (`10.81.<rack>.<host>`), never from the node IP: FRR rejects a `/32`
+  whose next hop is itself.
+- Each ToR has its own ASN. Do not give both ToRs of a rack the same ASN
+  (they would drop each other's routes as AS-path loops).
+- Cilium `devices` must cover every uplink (`prv+`, `pub+`). An uplink
+  without Cilium's BPF program still receives ECMP traffic, and LB IPs
+  arriving on it loop back to the ToR until the TTL runs out.
+- Node data routes are ECMP static routes; a nexthop with lost carrier is
+  skipped (`ignore_routes_with_linkdown=1`). Never take a node uplink
+  administratively down to test failover - that deletes its routes. Pull the
+  cable at the ToR side (`ip link set <port> down` on the leaf).
+
 ## North-south vs east-west
 
 - A Service gets an LB IP only with `bgp.fabric.lab/exposure: public|internal`.
   - `public`  -> public pool, advertised to VRF public (users)
   - `internal`-> internal pool, advertised to VRF private (operators, mesh)
 - Admin UIs (Argo CD, Grafana, Hubble) attach to the `ops` Gateway only.
-- Only edge nodes (`edge: true`, label `fabric.lab/edge=true`) have `pub0`.
+- Only edge nodes (`edge: true`, label `fabric.lab/edge=true`) have public
+  uplinks (`pub0`/`pub1`).
   Public Services with `externalTrafficPolicy: Local` and public Gateway
   proxies must be pinned to them, or nothing advertises the LB IP.
 - ClusterMesh shares nothing by default. Mark a namespace global only in

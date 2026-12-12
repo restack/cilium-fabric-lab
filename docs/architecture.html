@@ -121,38 +121,50 @@
   const topo = document.getElementById("topo");
   const base = el("g", { class: "base" }, topo);
 
-  const LEAF_Y = 150, LEAF_H = 80, PILL_Y = 194, PILL_H = 24;
-  const NODE_Y = 300, NODE_W = 84, NODE_H = 72;
-  // pub / prv: pill centres; slots: node x positions under the leaf
-  const leaves = [
-    { x: 20,  w: 180, title: "leaf1 · rack1", sub: "AS 65101 · VTEP 10.255.0.11", pub: 67.5,  prv: 152.5, slots: [23, 113] },
-    { x: 230, w: 180, title: "leaf2 · rack2", sub: "AS 65102 · VTEP 10.255.0.12", pub: 277.5, prv: 362.5, slots: [233, 323] },
-    { x: 440, w: 180, title: "leaf3 · rack3", sub: "AS 65103 · VTEP 10.255.0.13", pub: 487.5, prv: 572.5, slots: [443, 533] },
-    { x: 650, w: 290, title: "border · edge + ops zone", sub: "AS 65104 · VTEP 10.255.0.14", pub: 695, prv: 836, slots: [653, 747, 841] },
+  const TOR_Y = 150, TOR_H = 72, PILL_Y = 196, PILL_H = 20, PILL_W = 40;
+  const NODE_Y = 300, NODE_W = 78, NODE_H = 72;
+  // Every rack has a ToR pair (a, b); a node has one uplink per ToR and VRF.
+  const racks = [
+    { x: 20,  w: 210, note: "rack1 · cluster c1", tors: [["leaf1a", "AS 65111 · .11"], ["leaf1b", "AS 65112 · .12"]] },
+    { x: 245, w: 210, note: "rack2 · c1 + c2 (multi-tenant)", tors: [["leaf2a", "AS 65121 · .21"], ["leaf2b", "AS 65122 · .22"]] },
+    { x: 470, w: 210, note: "rack3 · cluster c2", tors: [["leaf3a", "AS 65131 · .31"], ["leaf3b", "AS 65132 · .32"]] },
+    { x: 695, w: 245, note: "border · internet + ops zone (c0)", tors: [["border1", "AS 65191 · .91"], ["border2", "AS 65192 · .92"]] },
   ];
+  racks.forEach((R) => {
+    const tw = (R.w - 8) / 2;
+    R.tors = R.tors.map(([name, sub], i) => {
+      const x = R.x + i * (tw + 8);
+      return { name, sub, x, w: tw, pub: x + tw * 0.3, prv: x + tw * 0.7 };
+    });
+  });
   const nodes = [
-    { name: "c1-cp", leaf: 0, slot: 0, cl: "c1", role: "c1 · server", prv: "10.80.1.11" },
-    { name: "c1-w1", leaf: 0, slot: 1, cl: "c1", role: "c1 · edge",   prv: "10.80.1.12", pub: "198.18.1.12" },
-    { name: "c1-w2", leaf: 1, slot: 0, cl: "c1", role: "c1 · edge",   prv: "10.80.2.11", pub: "198.18.2.11" },
-    { name: "c2-w2", leaf: 1, slot: 1, cl: "c2", role: "c2 · edge",   prv: "10.80.2.12", pub: "198.18.2.12" },
-    { name: "c2-cp", leaf: 2, slot: 0, cl: "c2", role: "c2 · server", prv: "10.80.3.11" },
-    { name: "c2-w1", leaf: 2, slot: 1, cl: "c2", role: "c2 · edge",   prv: "10.80.3.12", pub: "198.18.3.12" },
-    { name: "client", leaf: 3, slot: 0, cl: "host", role: "internet user", pub: "203.0.113.10" },
-    { name: "ops",    leaf: 3, slot: 1, cl: "host", role: "operator",      prv: "10.89.0.10" },
-    { name: "c0-cp",  leaf: 3, slot: 2, cl: "c0",   role: "c0 · mgmt",     prv: "10.89.0.11" },
+    { name: "c1-cp", rack: 0, cl: "c1", role: "c1 · server", prv: "10.80.1.11" },
+    { name: "c1-w1", rack: 0, cl: "c1", role: "c1 · edge",   prv: "10.80.1.12", pub: "198.18.1.12" },
+    { name: "c1-w2", rack: 1, cl: "c1", role: "c1 · edge",   prv: "10.80.2.11", pub: "198.18.2.11" },
+    { name: "c2-w2", rack: 1, cl: "c2", role: "c2 · edge",   prv: "10.80.2.12", pub: "198.18.2.12" },
+    { name: "c2-cp", rack: 2, cl: "c2", role: "c2 · server", prv: "10.80.3.11" },
+    { name: "c2-w1", rack: 2, cl: "c2", role: "c2 · edge",   prv: "10.80.3.12", pub: "198.18.3.12" },
+    { name: "client", rack: 3, cl: "host", role: "internet user", pub: "203.0.113.10" },
+    { name: "ops",    rack: 3, cl: "host", role: "operator",      prv: "10.89.0.10" },
+    { name: "c0-cp",  rack: 3, cl: "c0",   role: "c0 · mgmt",     prv: "10.89.0.11" },
   ];
-  const nodeX = (n) => leaves[n.leaf].slots[n.slot];
-  const pubPort = (n) => nodeX(n) + 24, prvPort = (n) => nodeX(n) + 60;
+  racks.forEach((R, ri) => {
+    const mine = nodes.filter((n) => n.rack === ri);
+    const gap = (R.w - mine.length * NODE_W) / (mine.length + 1);
+    mine.forEach((n, i) => { n.x = R.x + gap + i * (NODE_W + gap); });
+  });
+  const pubPort = (n) => n.x + 22, prvPort = (n) => n.x + NODE_W - 22;
   const byName = Object.fromEntries(nodes.map((n) => [n.name, n]));
+  const T = Object.fromEntries(racks.flatMap((R) => R.tors.map((t) => [t.name, t])));
 
   txt(base, 20, 34, "s", "Underlay · eBGP unnumbered + BFD, ECMP", "start");
   txt(base, 20, 50, "s", "Overlay · EVPN type-5, one L3VNI per VRF", "start");
   txt(base, 680, 34, "s", "Spines relay EVPN routes;", "start");
-  txt(base, 680, 50, "s", "next hop (leaf VTEP) unchanged", "start");
+  txt(base, 680, 50, "s", "next hop (ToR VTEP) unchanged", "start");
 
   const spines = [{ x: 300, name: "spine1" }, { x: 510, name: "spine2" }];
-  spines.forEach((S, si) => leaves.forEach((L) => {
-    el("line", { x1: S.x + 75, y1: 64, x2: L.x + L.w / 2 + (si ? 20 : -20), y2: LEAF_Y, class: "ul" }, base);
+  spines.forEach((S, si) => Object.values(T).forEach((t) => {
+    el("line", { x1: S.x + 75, y1: 64, x2: t.x + t.w / 2 + (si ? 10 : -10), y2: TOR_Y, class: "ul" }, base);
   }));
   spines.forEach((S) => {
     el("rect", { x: S.x, y: 20, width: 150, height: 44, rx: 8, class: "box" }, base);
@@ -160,26 +172,26 @@
     txt(base, S.x + 75, 55, "s", "AS 65000");
   });
 
-  nodes.forEach((n) => {
-    const L = leaves[n.leaf];
-    if (n.pub) el("line", { x1: pubPort(n), y1: NODE_Y, x2: L.pub, y2: PILL_Y + PILL_H, class: "lpub" }, base);
-    if (n.prv) el("line", { x1: prvPort(n), y1: NODE_Y, x2: L.prv, y2: PILL_Y + PILL_H, class: "lprv" }, base);
+  // every node is cabled to both ToRs of its rack
+  nodes.forEach((n) => racks[n.rack].tors.forEach((t) => {
+    if (n.pub) el("line", { x1: pubPort(n), y1: NODE_Y, x2: t.pub, y2: PILL_Y + PILL_H, class: "lpub" }, base);
+    if (n.prv) el("line", { x1: prvPort(n), y1: NODE_Y, x2: t.prv, y2: PILL_Y + PILL_H, class: "lprv" }, base);
+  }));
+
+  Object.values(T).forEach((t) => {
+    el("rect", { x: t.x, y: TOR_Y, width: t.w, height: TOR_H, rx: 10, class: "box" }, base);
+    txt(base, t.x + t.w / 2, TOR_Y + 17, "t", t.name);
+    txt(base, t.x + t.w / 2, TOR_Y + 32, "s mono", t.sub);
+    el("rect", { x: t.pub - PILL_W / 2, y: PILL_Y, width: PILL_W, height: PILL_H, rx: 10, class: "pill-pub" }, base);
+    el("rect", { x: t.prv - PILL_W / 2, y: PILL_Y, width: PILL_W, height: PILL_H, rx: 10, class: "pill-prv" }, base);
+    txt(base, t.pub, PILL_Y + 14, "pill-t", "pub");
+    txt(base, t.prv, PILL_Y + 14, "pill-t", "prv");
   });
 
-  leaves.forEach((L) => {
-    el("rect", { x: L.x, y: LEAF_Y, width: L.w, height: LEAF_H, rx: 10, class: "box" }, base);
-    txt(base, L.x + L.w / 2, LEAF_Y + 18, "t", L.title);
-    txt(base, L.x + L.w / 2, LEAF_Y + 34, "s mono", L.sub);
-    el("rect", { x: L.pub - 39.5, y: PILL_Y, width: 79, height: PILL_H, rx: 12, class: "pill-pub" }, base);
-    el("rect", { x: L.prv - 39.5, y: PILL_Y, width: 79, height: PILL_H, rx: 12, class: "pill-prv" }, base);
-    txt(base, L.pub, PILL_Y + 16, "pill-t", "public 50001");
-    txt(base, L.prv, PILL_Y + 16, "pill-t", "private 50002");
-  });
-
   nodes.forEach((n) => {
-    const x = nodeX(n), cx = x + NODE_W / 2;
+    const cx = n.x + NODE_W / 2;
     const cls = n.cl === "host" ? "box n-host" : `box n-${n.cl}`;
-    el("rect", { x, y: NODE_Y, width: NODE_W, height: NODE_H, rx: 8, class: cls }, base);
+    el("rect", { x: n.x, y: NODE_Y, width: NODE_W, height: NODE_H, rx: 8, class: cls }, base);
     txt(base, cx, NODE_Y + 18, "t", n.name);
     txt(base, cx, NODE_Y + 33, "s", n.role);
     let y = NODE_Y + 49;
@@ -187,15 +199,13 @@
     if (n.pub) { txt(base, cx, y, "mono ip-pub", n.pub); }
   });
 
-  [["rack1 · cluster c1", 0], ["rack2 · c1 + c2 (multi-tenant)", 1], ["rack3 · cluster c2", 2],
-   ["internet · ops zone (management cluster c0)", 3]].forEach(([s, i]) =>
-    txt(base, leaves[i].x + leaves[i].w / 2, 392, "s", s));
+  racks.forEach((R) => txt(base, R.x + R.w / 2, 392, "s", R.note));
 
   const lg = el("g", {}, base);
   el("line", { x1: 20, y1: 417, x2: 46, y2: 417, class: "lpub", "stroke-width": 3 }, lg);
-  txt(lg, 54, 421, "s", "pub0 → VRF public (L3VNI 50001), edge nodes only: public LB IPs 198.19.0.0/16, internet 203.0.113.0/24", "start");
+  txt(lg, 54, 421, "s", "pub0/pub1 → VRF public (L3VNI 50001) on ToR a/b, edge nodes only: public LB IPs 198.19.0.0/16, internet 203.0.113.0/24", "start");
   el("line", { x1: 20, y1: 437, x2: 46, y2: 437, class: "lprv", "stroke-width": 3 }, lg);
-  txt(lg, 54, 441, "s", "prv0 → VRF private (L3VNI 50002): node IPs, PodCIDRs 10.100.0.0/14, internal LB 10.90.0.0/16, ops zone 10.89.0.0/24", "start");
+  txt(lg, 54, 441, "s", "prv0/prv1 → VRF private (L3VNI 50002) on ToR a/b: node IP /32 (node0), PodCIDRs, internal LB 10.90.0.0/16 · ECMP, no MLAG/LACP", "start");
   [[20, "c1", "cluster c1 · workload · AS 64601"], [250, "c2", "cluster c2 · workload · AS 64602"],
    [480, "c0", "cluster c0 · management, not in mesh"], [760, "host", "non-K8s host"]].forEach(([x, cl, s]) => {
     el("rect", { x, y: 452, width: 26, height: 14, rx: 3, class: cl === "host" ? "box n-host" : `box n-${cl}` }, lg);
@@ -209,62 +219,66 @@
     el("text", { x, y, class: "tag halo", "text-anchor": anchor, fill: color }, g, s);
   const PUB = "var(--c-pub)", PRV = "var(--c-prv)", FG = "var(--foreground, #171717)", BAD = "var(--c-bad)";
   const top = PILL_Y, bot = PILL_Y + PILL_H;
-  const [L1, L2, L3, B] = leaves;
   const arc = (x1, x2, cy) => `M${x1},${top} C${x1},${cy} ${x2},${cy} ${x2},${top}`;
-  const up = (n, port, L, vrf) => `M${port(n)},${NODE_Y} L${L[vrf]},${bot}`;
+  const up = (n, port, t, vrf) => `M${port(n)},${NODE_Y} L${t[vrf]},${bot}`;
+  // both uplinks of a node in one VRF
+  const ups = (g, n, vrf, color, extra = "") => racks[n.rack].tors.forEach((t) =>
+    flow(g, up(n, vrf === "pub" ? pubPort : prvPort, t, vrf), color, extra));
 
   let g = mk("ns");
-  flow(g, up(byName.client, pubPort, B, "pub"), PUB);
-  flow(g, arc(B.pub, L1.pub, 92), PUB);
-  flow(g, arc(B.pub, L2.pub, 112), PUB);
-  flow(g, up(byName["c1-w1"], pubPort, L1, "pub"), PUB);
-  flow(g, up(byName["c1-w2"], pubPort, L2, "pub"), PUB);
-  tag(g, 380, 110, "198.19.1.10 · L3VNI 50001 · ECMP", PUB);
+  ups(g, byName.client, "pub", PUB);
+  ["leaf1a", "leaf1b", "leaf2a", "leaf2b"].forEach((name, i) => flow(g, arc(T.border1.pub, T[name].pub, 84 + i * 10), PUB));
+  ups(g, byName["c1-w1"], "pub", PUB);
+  ups(g, byName["c1-w2"], "pub", PUB);
+  tag(g, 470, 100, "198.19.1.10 · L3VNI 50001 · ECMP over both ToRs of each edge rack", PUB);
   tag(g, pubPort(byName["c1-w1"]), 292, "edge proxy", PUB);
   tag(g, pubPort(byName["c1-w2"]), 292, "edge proxy", PUB);
 
   g = mk("ew");
-  flow(g, up(byName["c1-w2"], prvPort, L2, "prv"), PRV);
-  flow(g, arc(L2.prv, L3.prv, 128), PRV);
-  flow(g, up(byName["c2-cp"], prvPort, L3, "prv"), PRV);
-  tag(g, (L2.prv + L3.prv) / 2, 137, "L3VNI 50002 · no NAT", PRV);
+  ups(g, byName["c1-w2"], "prv", PRV);
+  flow(g, arc(T.leaf2a.prv, T.leaf3a.prv, 120), PRV);
+  flow(g, arc(T.leaf2b.prv, T.leaf3b.prv, 132), PRV);
+  ups(g, byName["c2-cp"], "prv", PRV);
+  tag(g, (T.leaf2b.prv + T.leaf3a.prv) / 2, 141, "L3VNI 50002 · ECMP · no NAT", PRV);
   tag(g, prvPort(byName["c1-w2"]), 292, "pod 10.101.x", PRV);
   tag(g, prvPort(byName["c2-cp"]), 292, "pod 10.102.x", PRV);
 
   g = mk("ctl");
-  flow(g, up(byName["c0-cp"], prvPort, B, "prv"), FG, "ctl");
-  flow(g, arc(B.prv, L1.prv, 84), FG, "ctl");
-  flow(g, arc(B.prv, L3.prv, 112), FG, "ctl");
-  flow(g, up(byName["c1-cp"], prvPort, L1, "prv"), FG, "ctl");
-  flow(g, up(byName["c2-cp"], prvPort, L3, "prv"), FG, "ctl");
-  tag(g, 470, 104, "Argo CD on c0 → c1 / c2 API · metrics → c0", FG);
-  flow(g, arc(L1.prv, L3.prv, 136), PRV, "ctl");
-  tag(g, (L1.prv + L3.prv) / 2, 144, "ClusterMesh c1 ↔ c2 (mTLS)", PRV);
+  ups(g, byName["c0-cp"], "prv", FG, "ctl");
+  flow(g, arc(T.border1.prv, T.leaf1a.prv, 84), FG, "ctl");
+  flow(g, arc(T.border2.prv, T.leaf3b.prv, 108), FG, "ctl");
+  ups(g, byName["c1-cp"], "prv", FG, "ctl");
+  ups(g, byName["c2-cp"], "prv", FG, "ctl");
+  tag(g, 470, 96, "Argo CD on c0 → c1 / c2 API · metrics → c0", FG);
+  flow(g, arc(T.leaf1b.prv, T.leaf3a.prv, 136), PRV, "ctl");
+  tag(g, (T.leaf1b.prv + T.leaf3a.prv) / 2, 144, "ClusterMesh c1 ↔ c2 (mTLS)", PRV);
   tag(g, prvPort(byName["c0-cp"]), 292, "Argo CD", FG);
 
   g = mk("iso");
-  flow(g, up(byName.client, pubPort, B, "pub"), BAD);
-  el("path", { d: "M678,251 l14,14 m0,-14 l-14,14", stroke: BAD, "stroke-width": 3.2, "stroke-linecap": "round", fill: "none" }, g);
-  tag(g, 700, 245, "no route", BAD, "start");
-  tag(g, 700, 258, "to private", BAD, "start");
-  flow(g, up(byName.ops, prvPort, B, "prv"), PRV);
-  flow(g, `M${B.prv},${bot} L${prvPort(byName["c0-cp"])},${NODE_Y}`, PRV);
-  flow(g, arc(B.prv, L1.prv, 92), PRV);
-  tag(g, 470, 112, "ops → ops Gateways (c0: Argo CD, Grafana · c1 / c2: Hubble)", PRV);
+  ups(g, byName.client, "pub", BAD);
+  const xs = T.border1.pub + 6;
+  el("path", { d: `M${xs},254 l14,14 m0,-14 l-14,14`, stroke: BAD, "stroke-width": 3.2, "stroke-linecap": "round", fill: "none" }, g);
+  tag(g, xs + 20, 248, "no route", BAD, "start");
+  tag(g, xs + 20, 261, "to private", BAD, "start");
+  ups(g, byName.ops, "prv", PRV);
+  ups(g, byName["c0-cp"], "prv", PRV);
+  flow(g, arc(T.border1.prv, T.leaf1a.prv, 92), PRV);
+  tag(g, 470, 108, "ops → ops Gateways (c0: Argo CD, Grafana · c1 / c2: Hubble)", PRV);
 
   const caps = {
-    "": "Use the <b>Overlay</b> buttons to trace traffic. Every node peers with its rack leaf on VRF private through <b>prv0</b> " +
-        "(PodCIDR, internal LB IPs; the node IP lives here). Only <b>edge</b> nodes - two per workload cluster, in different racks - also have " +
-        "<b>pub0</b> and a VRF public session that advertises public LB IPs. Control-plane nodes and the management cluster <b>c0</b> are private-only.",
-    ns: "<b>North-south</b>: client → edge Gateway 198.19.1.10. The border's VRF public ECMPs over L3VNI 50001 (VXLAN) to the leaves " +
-        "whose edge nodes run an Envoy proxy → node pub0 → Cilium BPF load balancer → local Envoy. With externalTrafficPolicy=Local there is " +
-        "no SNAT and the client IP is kept. Edge proxies are pinned to edge nodes (c1-w1, c1-w2), one per node, spread over racks.",
-    ew: "<b>East-west (cross-cluster)</b>: pod on c1-w2 → pod on c2-cp. netkit → BPF host routing → the node's static 10.64.0.0/10 route → " +
-        "leaf2 VRF private → EVPN type-5 (L3VNI 50002) → leaf3 → prv0. Native routing with no NAT and no Cilium tunnel; ClusterMesh keeps " +
-        "identity-based policy across clusters. Neither c0 nor ClusterMesh is on this path.",
+    "": "Use the <b>Overlay</b> buttons to trace traffic. Every rack has two ToRs and every node is cabled to both - plain routed links, " +
+        "no MLAG, no LACP. On VRF private (<b>prv0/prv1</b>) each node peers with both ToRs and announces its node IP (a /32 on node0), PodCIDR " +
+        "and internal LB IPs; traffic is ECMP in both directions. Only <b>edge</b> nodes - two per workload cluster, in different racks - also " +
+        "have <b>pub0/pub1</b> and public sessions for public LB IPs. Control-plane nodes and the management cluster <b>c0</b> are private-only.",
+    ns: "<b>North-south</b>: client → edge Gateway 198.19.1.10. The border's VRF public ECMPs over L3VNI 50001 (VXLAN) to both ToRs of every " +
+        "rack whose edge node runs an Envoy proxy → node pub0 or pub1 → Cilium BPF load balancer → local Envoy. With externalTrafficPolicy=Local " +
+        "there is no SNAT and the client IP is kept. A dead ToR only removes its next hops; its twin keeps serving the rack.",
+    ew: "<b>East-west (cross-cluster)</b>: pod on c1-w2 → pod on c2-cp. netkit → BPF host routing → the node's static 10.64.0.0/10 route " +
+        "(ECMP over prv0/prv1) → leaf2a or leaf2b VRF private → EVPN type-5 (L3VNI 50002) → leaf3a or leaf3b → c2-cp. Native routing with no " +
+        "NAT and no Cilium tunnel; ClusterMesh keeps identity-based policy across clusters. Neither c0 nor ClusterMesh is on this path.",
     ctl: "<b>Control planes</b>: Argo CD on c0 reaches the c1 / c2 API servers on their node IPs and vmagents remote-write to c0 " +
         "(10.90.3.30); ClusterMesh runs directly between c1 and c2 (10.90.x.10, mTLS, shared CA) with no hub. Everything stays in VRF private. " +
-        "Because spoke APIs are reached on node IPs, c0 can repair a cluster even when that cluster's Cilium or BGP is broken.",
+        "Node IPs are reachable through both ToRs even before Cilium runs, so c0 can repair a cluster whose Cilium or BGP is broken.",
     iso: "<b>Isolation</b>: the client lives in VRF public only, so there is no route at all to pod IPs, internal LB IPs, node IPs or c0 " +
         "(traffic ends at the border). Operators enter VRF private from the ops zone and reach the ops Gateways: Argo CD and Grafana on c0, Hubble on every cluster.",
   };
@@ -348,15 +362,15 @@
   });
   const common = (n, racks, leaves) => [
     ["Cilium 1.20", "kube-proxy replacement · netkit · BPF host routing", "native routing · Maglev · no Cilium tunnel"],
-    ["BGP to the fabric", `racks ${racks} → ${leaves} · per rack: edge + private-only configs`, "all nodes → private · edge nodes also → public (LB IPs)"],
+    ["BGP to the fabric", `racks ${racks} → ToR pairs ${leaves} · per rack: edge + private-only`, "every node → both ToRs · private (+ public on edge nodes)"],
     ["ClusterMesh API", "clustermesh-apiserver + KVStoreMesh (local cache)", `internal LB 10.90.${n}.10:2379`],
     ["Envoy Gateway", `edge 198.19.${n}.10 → VRF public, proxies on edge nodes`, `ops 10.90.${n}.20 → VRF private (operators)`],
     ["Workloads", "podinfo: global service across both clusters", "echo: LoadBalancer, externalTrafficPolicy=Local"],
     ["Observability", "Hubble · vmagent", "remote-write → c0 10.90.3.30"],
     ["Tetragon (opt-in)", "process / file / network events", "overlays/disabled → overlays/all to enable", true],
   ];
-  rows(20, common(1, "1, 2", "leaf1, leaf2"));
-  rows(530, common(2, "3, 2", "leaf3, leaf2"));
+  rows(20, common(1, "1, 2", "leaf1a/b, leaf2a/b"));
+  rows(530, common(2, "3, 2", "leaf3a/b, leaf2a/b"));
 
   const conn = (i, label1, label2) => {
     const cy = ROW_Y(i) + ROW_H / 2;

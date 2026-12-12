@@ -1,8 +1,9 @@
 # Cilium Fabric Lab
 
 BGP-routed, multi-cluster Kubernetes on an emulated bare-metal IDC:
-an FRR EVPN/VXLAN leaf-spine fabric, two K3s workload clusters whose nodes peer
-with their rack leaf, Cilium 1.20 (native routing, netkit, BGP v2, ClusterMesh),
+an FRR EVPN/VXLAN leaf-spine fabric with a ToR pair per rack, two K3s workload
+clusters whose nodes are dual-homed to both ToRs with plain L3 ECMP (no MLAG,
+no LACP), Cilium 1.20 (native routing, netkit, BGP v2, ClusterMesh),
 Envoy Gateway for Gateway API, and a separate management cluster whose Argo CD
 takes over everything after day 0.
 
@@ -12,17 +13,17 @@ Repository layout follows [ziwon/homelab](https://github.com/ziwon/homelab):
 Helmfile bootstrap, then Argo CD app-of-apps over `platform/stacks/*/overlays/*`.
 
 ```
-            spine1   spine2            AS 65000, EVPN route relay
-             │ ╲  ╱ │
-   leaf1   leaf2   leaf3   border      VTEPs, VRF public (L3VNI 50001)
-   rack1   rack2   rack3    edge             VRF private (L3VNI 50002)
-   │  │    │  │    │  │     │  │
-c1-cp c1-w1 c1-w2 c2-w2 c2-cp c2-w1  client  ops c0-cp
- └─ c1 (AS 64601) ┘ └─ c2 (AS 64602) ┘ (internet) └ ops zone ┘
-   workload clusters, ClusterMesh        c0 = management (Argo CD, metrics)
+                    spine1      spine2               AS 65000, EVPN route relay
+                      │  ╲      ╱  │
+  leaf1a leaf1b   leaf2a leaf2b   leaf3a leaf3b   border1 border2
+  └─ rack1 ─┘     └─ rack2 ─┘     └─ rack3 ─┘     └─ border ─┘    ToR pair per rack
+   c1-cp c1-w1    c1-w2 c2-w2     c2-cp c2-w1     client ops c0-cp
+   └── c1 (AS 64601) ──┘ └── c2 (AS 64602) ──┘    (internet) c0 = management
 
- node: prv0 -> VRF private  (node IP, PodCIDRs)    every node
-       pub0 -> VRF public   (LB IPs only)          edge nodes only (c1-w1/w2, c2-w1/w2)
+ node: node0       node IP /32, announced by Cilium to both ToRs   every node
+       prv0, prv1  VRF private on ToR a / b (PodCIDR, node IP)    every node
+       pub0, pub1  VRF public  on ToR a / b (LB IPs only)         edge nodes only
+       data routes ECMP over both ToRs; a ToR or a cable can fail
 ```
 
 ## Quick start
@@ -38,7 +39,7 @@ just down
 
 ```bash
 export KUBECONFIG=$PWD/.kube/config      # contexts: fabric-c0, fabric-c1, fabric-c2
-just lab vtysh border "show ip route vrf public"
+just lab vtysh border1 "show ip route vrf public"
 just lab curl 198.19.1.10 podinfo.fabric.lab
 just bootstrap bgp c1
 just platform apps

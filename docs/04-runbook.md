@@ -4,8 +4,8 @@
 
 ```bash
 just up        # lab up -> CA -> helmfile c1, c2 -> publish Git -> register c2 -> root app
-just verify    # full end-to-end checks (add --quick to skip the failover test)
-just down      # destroy the lab
+just verify    # full end-to-end checks (add --quick to skip the failover tests)
+just down      # destroy the lab (also containers of routers renamed in the plan)
 ```
 
 Step by step (what `just up` runs):
@@ -94,14 +94,33 @@ just bootstrap sync-for c1 cilium
 
 ## Add a node or a rack
 
-1. Add the node (and, for a new rack, the leaf) to `lab/plan.yaml`. Set
-   `edge: true` only if it should take public traffic (it then gets `pub0`,
-   a public BGP session and the `fabric.lab/edge` label).
-2. `just lab gen` - a new rack also gets a new `CiliumBGPClusterConfig`.
+1. Add the node (and, for a new rack, the rack with its two ToRs) to
+   `lab/plan.yaml`. Set `edge: true` only if it should take public traffic
+   (it then gets `pub0`/`pub1`, public BGP sessions and the `fabric.lab/edge`
+   label).
+2. `just lab gen` - a new rack also gets a new `CiliumBGPClusterConfig` with
+   one peer per ToR. The node is cabled to every ToR of its rack.
 3. Redeploy the lab (`just lab up`), then `just platform publish`.
 
 Leaves use BGP dynamic neighbors per rack segment, so in a real fabric adding
-a node to an existing rack needs no switch change.
+a node to an existing rack needs no switch change beyond patching two ports.
+
+## Take a ToR out of service
+
+The two ToRs of a rack are independent, so one can be upgraded or replaced
+while the other carries the rack.
+
+1. Check the twin first: every node of the rack has an established session to
+   it (`just bootstrap bgp c1`, or `just lab vtysh leaf1b "show bgp vrf all summary"`).
+2. Drain the ToR gracefully: shut its server sessions and spine sessions
+   (`neighbor ... shutdown` / `bgp graceful-shutdown`) so traffic moves before
+   the box goes away. Nodes keep sending to it until the cables go down, so
+   power it off (or shut its ports) only after the fabric has converged.
+3. Power it off, do the work, bring it back. Nodes re-establish their sessions
+   on their own (connect retry 5 s).
+
+An unplanned ToR failure needs no action: the spines and the nodes see the
+links go down and stop using it (measured in [05-verification.md](05-verification.md)).
 
 ## Enable Tetragon
 
@@ -126,10 +145,12 @@ kubectl --context fabric-c1 -n kube-system logs ds/tetragon -c export-stdout -f
 
 | Symptom | Check |
 |---------|-------|
-| Node NotReady after `lab up` | `docker logs clab-fabric-<node>`; `just lab vtysh <leaf>` (is the rack segment in EVPN?) |
-| BGP session down | `just bootstrap bgp c1`; `just lab vtysh leaf1 "show bgp vrf all summary"` |
-| LB IP not reachable | Service label `bgp.fabric.lab/exposure`? `just lab vtysh border "show ip route vrf public"`; with ETP=Local, are endpoints ready? |
-| Prefix rejected by leaf | `just lab vtysh leaf1 "show bgp vrf private neighbors <ip> received-routes"` vs prefix lists |
+| Node NotReady after `lab up` | `docker logs clab-fabric-<node>`; `just lab vtysh <leaf>` (is the rack's node IP prefix in EVPN?) |
+| BGP session down | `just bootstrap bgp c1`; `just lab vtysh leaf1a "show bgp vrf all summary"` (each node has one session per ToR and VRF) |
+| Node IP `/32` "inaccessible" on a ToR | The session runs from the node IP itself; it must come from the link address (`ip route get <tor ip>` on the node shows `src 10.81.x.x`) |
+| LB IP not reachable | Service label `bgp.fabric.lab/exposure`? `just lab vtysh border1 "show ip route vrf public"`; with ETP=Local, are endpoints ready? |
+| Prefix rejected by leaf | `just lab vtysh leaf1a "show bgp vrf private neighbors <ip> received-routes"` vs prefix lists |
 | Cross-cluster traffic fails | `just bootstrap mesh c1`; is the remote PodCIDR in `show ip route vrf private`? |
-| Packet path | `just lab netshoot <node>` then `tcpdump -ni any`; pod traffic exits `prv0`, LB traffic enters `pub0` |
+| Packet path | `just lab netshoot <node>` then `tcpdump -ni any`; pod traffic exits `prv0`/`prv1`, LB traffic enters `pub0`/`pub1` (5-tuple hash) |
+| Traffic only on one uplink | `ip route show 10.64.0.0/10` on the node: both next hops present, neither `dead`/`linkdown`? |
 | Gateway 503/timeout | `kubectl -n envoy-gateway-system get pods`; backend reachable pod-to-pod? |

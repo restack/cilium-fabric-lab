@@ -1,7 +1,8 @@
 # Cilium Fabric Lab - BGP/EVPN Multi-Cluster Kubernetes
 
-> Emulated bare-metal IDC (FRR EVPN/VXLAN leaf-spine + K3s) running Cilium with
-> BGP-advertised PodCIDRs and LB IPs, ClusterMesh, Envoy Gateway and Argo CD.
+> Emulated bare-metal IDC (FRR EVPN/VXLAN leaf-spine, two ToRs per rack, K3s
+> nodes dual-homed with L3 ECMP) running Cilium with BGP-advertised node IPs,
+> PodCIDRs and LB IPs, ClusterMesh, Envoy Gateway and Argo CD.
 > Same 2-phase layout as ziwon/homelab, plus a phase 0 for the fabric.
 
 ## Communication Style

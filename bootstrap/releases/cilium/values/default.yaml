@@ -21,12 +21,14 @@ ipam:
   operator:
     clusterPoolIPv4MaskSize: 24
 
-# eth0 = out-of-band management (default route, image pulls)
-# prv0 = east-west (VRF private, node IP) on every node
-# pub0 = north-south (VRF public) on edge nodes only, hence the wildcard
+# eth0       = out-of-band management (default route, image pulls)
+# prv0, prv1 = east-west (VRF private) to ToR a / b, every node
+# pub0, pub1 = north-south (VRF public) to ToR a / b, edge nodes only
+# Wildcards: a device missing here gets no BPF program, so LB traffic that
+# the fabric hashes onto it is routed back to the ToR instead of served.
 devices:
   - eth0
-  - prv0
+  - prv+
   - pub+
 
 bpf:

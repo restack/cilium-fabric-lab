@@ -8,8 +8,8 @@ cluster:
 
 k8sServiceHost: {{ c.apiServerHost }}
 
-# Must cover the PodCIDRs of every cluster in the mesh so cross-cluster pod
-# traffic is routed natively instead of masqueraded.
+# The whole private world (every cluster's PodCIDR, node IPs, ops, LB IPs):
+# pod traffic to any of it is routed natively instead of masqueraded.
 ipv4NativeRoutingCIDR: {{ mesh.nativeRoutingCIDR }}
 
 ipam:

@@ -8,9 +8,9 @@ cluster:
 
 k8sServiceHost: 10.80.1.11
 
-# Must cover the PodCIDRs of every cluster in the mesh so cross-cluster pod
-# traffic is routed natively instead of masqueraded.
-ipv4NativeRoutingCIDR: 10.100.0.0/14
+# The whole private world (every cluster's PodCIDR, node IPs, ops, LB IPs):
+# pod traffic to any of it is routed natively instead of masqueraded.
+ipv4NativeRoutingCIDR: 10.64.0.0/10
 
 ipam:
   operator:
