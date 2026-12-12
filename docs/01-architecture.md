@@ -1,5 +1,11 @@
 # Architecture
 
+Interactive version: open [architecture.html](architecture.html) in a browser
+(overlay buttons, deep links `#ns`, `#ew`, `#ctl`, `#iso`, `#logic`). The images
+below are exported from it with `docs/tools/export-diagrams.py`.
+
+![Clusters and control planes](images/clusters.svg)
+
 ## Layers
 
 ```
@@ -20,19 +26,7 @@ per-cluster Cilium values and the Argo CD cluster list from it.
 
 ## Fabric
 
-```
-                    ┌──────────┐              ┌──────────┐
-                    │  spine1  │              │  spine2  │       AS 65000
-                    └┬──┬──┬──┬┘              └┬──┬──┬──┬┘       EVPN route relay
-       eBGP unnumbered (IPv6 LLA), BFD, ECMP   │  │  │  │
-          ┌──────────┘  │  │  └──────┐  ┌─────┘  │  │  └──────────┐
-     ┌────┴───┐   ┌─────┴──┴┐   ┌────┴──┴┐   ┌───┴──┴──┐
-     │ leaf1  │   │  leaf2   │   │ leaf3  │   │ border  │   VTEPs 10.255.0.11-14
-     │ rack1  │   │  rack2   │   │ rack3  │   │  edge   │   AS 65101-65104
-     └┬──────┬┘   └┬──────┬──┘   └┬──────┬┘   └┬───────┬┘
-   c1-cp  c1-w1  c1-w2  c2-w2   c2-cp  c2-w1  client   ops
-                                              (public) (private)
-```
+![Network topology](images/topology.svg)
 
 Each leaf has two VRFs, each mapped to an L3VNI (symmetric IRB, EVPN type-5):
 
@@ -100,6 +94,8 @@ BGP resources (`cilium-fabric` release):
 
 North-south (`client` -> `198.19.1.10`, edge Gateway on c1):
 
+![North-south path](images/topology-north-south.svg)
+
 1. Border leaf, VRF public: `198.19.1.10/32` has ECMP next hops = VTEPs of
    leaves whose nodes run an edge Envoy pod (ETP=Local).
 2. VXLAN (L3VNI 50001) to that leaf, which ECMPs across its local nodes.
@@ -110,22 +106,30 @@ North-south (`client` -> `198.19.1.10`, edge Gateway on c1):
 
 East-west (pod on c1-w2 -> pod on c2-cp):
 
+![East-west path](images/topology-east-west.svg)
+
 1. netkit -> BPF host routing -> FIB lookup: `10.64.0.0/10 via 10.80.2.1 dev prv0`.
 2. leaf2 VRF private: `10.102.x.0/24` via VTEP 10.255.0.13 (learned from c2-cp over BGP).
 3. VXLAN (L3VNI 50002) -> leaf3 -> c2-cp `prv0` -> pod. No NAT, identity-aware
    policy still applies because ClusterMesh shares identities.
 
+Control planes (ClusterMesh, hub Argo CD -> spoke API, metrics) never leave
+VRF private:
+
+![Control-plane paths](images/topology-control-planes.svg)
+
+Isolation: the external client has no route to pod, node or internal LB IPs;
+operators enter VRF private through the ops network:
+
+![Isolation](images/topology-isolation.svg)
+
 ## GitOps
 
-```
- Helmfile (day 0)                      Argo CD hub on c1 (day 2)
- ───────────────                       ─────────────────────────
- cilium         ──┐ same values files ┌── cilium-<cluster>          (adopts the release)
- cilium-fabric  ──┤ (generated from   ├── cilium-fabric-<cluster>
- argocd (hub)   ──┘  lab/plan.yaml)   ├── envoy-gateway, gateways
-                                       ├── vmagent, victoria-metrics, grafana
-                                       └── demo-echo, demo-podinfo, routes
-```
+Helmfile installs `cilium`, `cilium-fabric` and the hub `argocd` on day 0. The
+hub Argo CD then adopts `cilium-<cluster>` and `cilium-fabric-<cluster>` from
+the same values files (generated from `lab/plan.yaml`) and deploys the rest:
+`envoy-gateway`, `gateways`, `vmagent`, `victoria-metrics`, `grafana`, demos
+and routes (see the clusters diagram at the top).
 
 - One ApplicationSet per cluster scans `platform/stacks/*/overlays/{mesh,<cluster>}`.
 - App files may carry `@@key@@` tokens; the ApplicationSet substitutes the

@@ -6,6 +6,7 @@ their rack leaf, Cilium 1.20 (native routing, netkit, BGP v2, ClusterMesh),
 Envoy Gateway for Gateway API, and Argo CD taking over everything after day 0.
 
 Goals and constraints: [docs/00-design-goals.md](docs/00-design-goals.md).
+Diagrams: [docs/01-architecture.md](docs/01-architecture.md) (interactive: `docs/architecture.html`).
 Repository layout follows [ziwon/homelab](https://github.com/ziwon/homelab):
 Helmfile bootstrap, then Argo CD app-of-apps over `platform/stacks/*/overlays/*`.
 
