@@ -1,0 +1,13 @@
+{{- /* Resolve bootstrap/ whether helmfile runs from bootstrap/ or a release dir. */ -}}
+{{- $bootstrap := regexReplaceAll "/releases/[^/]+$" (env "PWD") "" }}
+{{- $envs := print $bootstrap "/bases/envs" }}
+
+environments:
+  c1:
+    kubeContext: fabric-c1
+    values:
+      - {{ $envs }}/c1.yaml
+  c2:
+    kubeContext: fabric-c2
+    values:
+      - {{ $envs }}/c2.yaml

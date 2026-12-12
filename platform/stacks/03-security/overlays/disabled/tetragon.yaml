@@ -1,0 +1,92 @@
+# Optional runtime security (eBPF process/file/network observability).
+# Disabled by default; to enable on every cluster:
+#   git mv platform/stacks/03-security/overlays/disabled/tetragon.yaml \
+#          platform/stacks/03-security/overlays/mesh/tetragon.yaml
+apps:
+  - name: tetragon
+    namespace: kube-system
+    project: fabric
+    syncWave: "10"
+    source:
+      repoURL: https://helm.cilium.io/
+      chart: tetragon
+      targetRevision: 1.8.0
+      helm:
+        releaseName: tetragon
+        values: |
+          tetragon:
+            # Events go to the export-stdout sidecar (ship with any log agent)
+            exportAllowList: '{"event_set":["PROCESS_EXEC","PROCESS_EXIT","PROCESS_KPROBE"]}'
+            prometheus:
+              enabled: true
+            resources:
+              requests:
+                cpu: 50m
+                memory: 128Mi
+              limits:
+                cpu: "1"
+                memory: 1Gi
+
+  - name: tetragon-policies
+    namespace: kube-system
+    project: fabric
+    syncWave: "15"
+    source:
+      repoURL: https://bedag.github.io/helm-charts
+      chart: raw
+      targetRevision: 2.0.2
+      helm:
+        releaseName: tetragon-policies
+        values: |
+          resources:
+            # Writes to credentials and cluster state on the node
+            - apiVersion: cilium.io/v1alpha1
+              kind: TracingPolicy
+              metadata:
+                name: sensitive-file-writes
+              spec:
+                kprobes:
+                  - call: security_file_permission
+                    syscall: false
+                    return: true
+                    args:
+                      - index: 0
+                        type: file
+                      - index: 1
+                        type: int
+                    returnArg:
+                      index: 0
+                      type: int
+                    returnArgAction: Post
+                    selectors:
+                      - matchArgs:
+                          - index: 0
+                            operator: Prefix
+                            values:
+                              - /etc/shadow
+                              - /etc/rancher
+                              - /var/lib/rancher/k3s/server
+                          - index: 1
+                            operator: Equal
+                            values:
+                              - "2"   # MAY_WRITE
+
+            # Outbound TCP to anything outside the fabric's private space
+            - apiVersion: cilium.io/v1alpha1
+              kind: TracingPolicy
+              metadata:
+                name: egress-outside-fabric
+              spec:
+                kprobes:
+                  - call: tcp_connect
+                    syscall: false
+                    args:
+                      - index: 0
+                        type: sock
+                    selectors:
+                      - matchArgs:
+                          - index: 0
+                            operator: NotDAddr
+                            values:
+                              - 127.0.0.0/8
+                              - 10.0.0.0/8

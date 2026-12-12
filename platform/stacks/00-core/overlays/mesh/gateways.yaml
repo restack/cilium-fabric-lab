@@ -1,0 +1,117 @@
+# Two Gateways per cluster, one per VRF:
+#   edge -> public pool, advertised to VRF public  (users)
+#   ops  -> internal pool, advertised to VRF private (operators)
+# Envoy Gateway copies spec.infrastructure labels/annotations onto the proxy
+# Service; that is what LB IPAM and the BGP advertisements select on.
+apps:
+  - name: gateways
+    namespace: infra
+    project: fabric
+    syncWave: "5"
+    source:
+      repoURL: https://bedag.github.io/helm-charts
+      chart: raw
+      targetRevision: 2.0.2
+      helm:
+        releaseName: gateways
+        values: |
+          resources:
+            - apiVersion: gateway.envoyproxy.io/v1alpha1
+              kind: EnvoyProxy
+              metadata:
+                name: fabric
+                namespace: infra
+              spec:
+                provider:
+                  type: Kubernetes
+                  kubernetes:
+                    envoyDeployment:
+                      replicas: 2
+                      pod:
+                        # With externalTrafficPolicy=Local only nodes running a
+                        # proxy attract traffic, and a dead uplink does not make
+                        # the pod unready. Replicas of one Gateway must never
+                        # share a node; prefer different racks too.
+                        topologySpreadConstraints:
+                          - maxSkew: 1
+                            topologyKey: kubernetes.io/hostname
+                            whenUnsatisfiable: DoNotSchedule
+                            labelSelector:
+                              matchLabels:
+                                app.kubernetes.io/component: proxy
+                            matchLabelKeys:
+                              - gateway.envoyproxy.io/owning-gateway-name
+                          - maxSkew: 1
+                            topologyKey: topology.kubernetes.io/zone
+                            whenUnsatisfiable: ScheduleAnyway
+                            labelSelector:
+                              matchLabels:
+                                app.kubernetes.io/component: proxy
+                            matchLabelKeys:
+                              - gateway.envoyproxy.io/owning-gateway-name
+                      container:
+                        resources:
+                          requests:
+                            cpu: 50m
+                            memory: 64Mi
+                          limits:
+                            cpu: "1"
+                            memory: 512Mi
+                    envoyService:
+                      # Only nodes running a proxy advertise the Gateway IP and
+                      # the client source IP is preserved end to end.
+                      externalTrafficPolicy: Local
+
+            - apiVersion: gateway.networking.k8s.io/v1
+              kind: GatewayClass
+              metadata:
+                name: eg
+              spec:
+                controllerName: gateway.envoyproxy.io/gatewayclass-controller
+                parametersRef:
+                  group: gateway.envoyproxy.io
+                  kind: EnvoyProxy
+                  name: fabric
+                  namespace: infra
+
+            - apiVersion: gateway.networking.k8s.io/v1
+              kind: Gateway
+              metadata:
+                name: edge
+                namespace: infra
+              spec:
+                gatewayClassName: eg
+                infrastructure:
+                  labels:
+                    bgp.fabric.lab/exposure: public
+                  annotations:
+                    lbipam.cilium.io/ips: "@@gatewayIPs.edge@@"
+                listeners:
+                  - name: http
+                    protocol: HTTP
+                    port: 80
+                    hostname: "*.fabric.lab"
+                    allowedRoutes:
+                      namespaces:
+                        from: All
+
+            - apiVersion: gateway.networking.k8s.io/v1
+              kind: Gateway
+              metadata:
+                name: ops
+                namespace: infra
+              spec:
+                gatewayClassName: eg
+                infrastructure:
+                  labels:
+                    bgp.fabric.lab/exposure: internal
+                  annotations:
+                    lbipam.cilium.io/ips: "@@gatewayIPs.ops@@"
+                listeners:
+                  - name: http
+                    protocol: HTTP
+                    port: 80
+                    hostname: "*.ops.fabric.lab"
+                    allowedRoutes:
+                      namespaces:
+                        from: All

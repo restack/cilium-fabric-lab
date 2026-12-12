@@ -1,0 +1,28 @@
+# Per-cluster scraper (Cilium agent/operator, Hubble, Envoy, kube) that
+# remote-writes to the hub with a cluster label.
+apps:
+  - name: vmagent
+    namespace: monitoring
+    project: fabric
+    syncWave: "15"
+    source:
+      repoURL: https://victoriametrics.github.io/helm-charts/
+      chart: victoria-metrics-agent
+      targetRevision: 0.54.0
+      helm:
+        releaseName: vmagent
+        values: |
+          remoteWrite:
+            - url: http://@@metricsIP@@:8428/api/v1/write
+          extraArgs:
+            envflag.enable: true
+            envflag.prefix: VM_
+            loggerFormat: json
+            remoteWrite.label: cluster=@@cluster@@
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi

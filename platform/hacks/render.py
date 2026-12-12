@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Render the platform apps of one cluster exactly as the ApplicationSet would.
+
+Used for offline validation (`just platform render <cluster>`). @@key@@ tokens
+are replaced with the cluster's globals from gitops/clusters.yaml, and
+multi-source `$values/...` value files resolve to this checkout - the same
+inputs the ApplicationSet feeds Argo CD.
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+STACKS = ROOT / "platform" / "stacks"
+
+
+def cluster_globals(cluster: str) -> dict[str, str]:
+    data = yaml.safe_load((ROOT / "platform" / "gitops" / "clusters.yaml").read_text())
+    for entry in data["clusters"]:
+        if entry["name"] == cluster:
+            return {str(k): str(v) for k, v in entry["globals"].items()}
+    raise SystemExit(f"unknown cluster {cluster}")
+
+
+def substitute(text: str, params: dict[str, str]) -> str:
+    for key, value in params.items():
+        text = text.replace(f"@@{key}@@", value)
+    if "@@" in text:
+        raise SystemExit(f"unresolved token in: {text[text.index('@@'):][:40]}")
+    return text
+
+
+def app_files(cluster: str, overlays: list[str]) -> list[Path]:
+    files: list[Path] = []
+    for overlay in overlays + [cluster]:
+        files += sorted(Path(p) for p in glob.glob(str(STACKS / "*" / "overlays" / overlay / "*.yaml")))
+    return files
+
+
+def render_app(app: dict[str, Any], params: dict[str, str]) -> str:
+    sources = app.get("sources") or [app["source"]]
+    chart_src = next((src for src in sources if "chart" in src), None)
+    if chart_src is None:
+        raise SystemExit(f"{app['name']}: only Helm sources can be rendered offline")
+    helm = chart_src.get("helm", {})
+    repo = chart_src["repoURL"]
+    if "://" in repo:
+        chart_ref = [chart_src["chart"], "--repo", repo]
+    else:
+        chart_ref = [f"oci://{repo}/{chart_src['chart']}"]
+    cmd = [
+        "helm",
+        "template",
+        helm.get("releaseName", app["name"]),
+        *chart_ref,
+        "--version",
+        str(chart_src["targetRevision"]),
+        "--namespace",
+        app["namespace"],
+    ]
+    for value_file in helm.get("valueFiles", []):
+        cmd += ["-f", str(ROOT / value_file.removeprefix("$values/"))]
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml") as values:
+        values.write(substitute(helm.get("values", ""), params))
+        values.flush()
+        cmd += ["-f", values.name]
+        out = subprocess.run(cmd, check=True, capture_output=True, text=True)
+    return out.stdout
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cluster")
+    parser.add_argument("--overlay", action="append", default=None, help="shared overlays (default: mesh)")
+    parser.add_argument("--app", action="append", help="only render these app names")
+    parser.add_argument("--list", action="store_true", help="list apps instead of rendering")
+    args = parser.parse_args()
+
+    params = cluster_globals(args.cluster)
+    for path in app_files(args.cluster, args.overlay or ["mesh"]):
+        for app in yaml.safe_load(path.read_text()).get("apps", []):
+            if args.app and app["name"] not in args.app:
+                continue
+            if args.list:
+                print(f"{app['name']:<24} {app['namespace']:<14} {path.relative_to(ROOT)}")
+                continue
+            print(f"# Source: {path.relative_to(ROOT)} ({app['name']})")
+            print(render_app(app, params))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

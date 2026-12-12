@@ -1,0 +1,108 @@
+# Central metrics store on the hub. Exposed on the internal LB pool so every
+# cluster's vmagent remote-writes over the private VRF (never the public one).
+apps:
+  - name: victoria-metrics
+    namespace: monitoring
+    project: fabric
+    syncWave: "10"
+    source:
+      repoURL: https://victoriametrics.github.io/helm-charts/
+      chart: victoria-metrics-single
+      targetRevision: 0.53.0
+      helm:
+        releaseName: vm
+        values: |
+          server:
+            retentionPeriod: 7d
+            persistentVolume:
+              enabled: true
+              size: 5Gi
+            scrape:
+              enabled: false
+            service:
+              type: LoadBalancer
+              labels:
+                bgp.fabric.lab/exposure: internal
+              annotations:
+                lbipam.cilium.io/ips: "@@metricsIP@@"
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                cpu: "1"
+                memory: 1Gi
+
+  - name: grafana
+    namespace: monitoring
+    project: fabric
+    syncWave: "15"
+    # The chart renders a new random admin password (and a new checksum/secret
+    # pod annotation) on every render. Keep the first ones, or every Git change
+    # would restart Grafana with a new password.
+    ignoreDifferences:
+      - kind: Secret
+        name: grafana
+        jsonPointers:
+          - /data
+      - group: apps
+        kind: Deployment
+        name: grafana
+        jsonPointers:
+          - /spec/template/metadata/annotations/checksum~1secret
+    source:
+      repoURL: https://grafana.github.io/helm-charts
+      chart: grafana
+      targetRevision: 10.5.15
+      helm:
+        releaseName: grafana
+        values: |
+          datasources:
+            datasources.yaml:
+              apiVersion: 1
+              datasources:
+                - name: VictoriaMetrics
+                  type: prometheus
+                  url: http://vm-victoria-metrics-single-server.monitoring.svc:8428
+                  isDefault: true
+          # Cilium/Hubble/operator dashboards come from the Cilium chart
+          sidecar:
+            dashboards:
+              enabled: true
+              label: grafana_dashboard
+              searchNamespace: ALL
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+
+  - name: grafana-route
+    namespace: monitoring
+    project: fabric
+    syncWave: "20"
+    source:
+      repoURL: https://bedag.github.io/helm-charts
+      chart: raw
+      targetRevision: 2.0.2
+      helm:
+        releaseName: grafana-route
+        values: |
+          resources:
+            - apiVersion: gateway.networking.k8s.io/v1
+              kind: HTTPRoute
+              metadata:
+                name: grafana
+                namespace: monitoring
+              spec:
+                parentRefs:
+                  - name: ops
+                    namespace: infra
+                hostnames:
+                  - grafana.ops.fabric.lab
+                rules:
+                  - backendRefs:
+                      - name: grafana
+                        port: 80

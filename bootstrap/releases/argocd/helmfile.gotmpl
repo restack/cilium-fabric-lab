@@ -1,0 +1,22 @@
+---
+bases:
+  - ../../bases/helmDefaults.yaml
+  - ../../bases/envs.yaml.gotmpl
+
+---
+repositories:
+  - name: argo
+    url: https://argoproj.github.io/argo-helm
+
+releases:
+  # Hub-and-spoke: one Argo CD on the hub cluster manages every cluster.
+  - name: argocd
+    chart: argo/argo-cd
+    version: {{ .Values.versions.argocd }}
+    namespace: argocd
+    createNamespace: true
+    installed: {{ .Values.argocd.hub }}
+    labels:
+      layer: gitops
+    values:
+      - values/default.yaml

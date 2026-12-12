@@ -1,0 +1,187 @@
+# Single source of truth for the emulated bare-metal IDC.
+#
+# `just lab gen` renders from this file:
+#   lab/fabric.clab.yml               containerlab topology
+#   lab/configs/<router>/{frr.conf,init.sh}
+#   lab/configs/<k8s-node>/config.yaml (K3s)
+#   bootstrap/bases/envs/<cluster>.yaml (Helmfile environment values)
+#
+# Address families
+#   10.0.0.0/8      private (east-west) world   -> VRF "private"
+#   198.18.0.0/15   public  (north-south) world -> VRF "public"
+#   203.0.113.0/24  "internet" behind the border leaf
+#   192.168.200/24  out-of-band management (containerlab mgmt bridge)
+
+lab:
+  name: fabric
+  mgmt:
+    network: fabric-mgmt
+    ipv4Subnet: 192.168.200.0/24
+    ipv6Subnet: 3fff:192:168:200::/64
+
+images:
+  frr: quay.io/frrouting/frr:10.7.1
+  k3s: rancher/k3s:v1.36.7-k3s1
+  host: nicolaka/netshoot:v0.15
+  git: charmcli/soft-serve:v0.12.4
+
+# Versions consumed by Helmfile (day 0) and Argo CD (day 2) alike.
+# A cluster may pin its own `versions:` to canary an upgrade.
+versions:
+  cilium: 1.20.5
+  bedagRaw: 2.0.2
+  argocd: 10.20.9
+
+# Cluster-wide Cilium toggles (rendered into per-cluster values).
+cilium:
+  # Pod-to-pod WireGuard. Off so the fabric still sees native pod IPs (easier
+  # to debug on the switches); see docs/03-design-decisions.md.
+  wireguard: false
+  # XDP needs driver support; best-effort falls back to tc on veth.
+  xdpAcceleration: best-effort
+  # Lab only: nodes are containers. Renders the settings nested Cilium needs
+  # (socket-LB on the node's cgroup, no bandwidth manager). False on bare metal.
+  containerNodes: true
+  # BGP graceful restart on the node side. Keeps leaf routes through a
+  # cilium-agent restart (every upgrade) but adds this many seconds of partial
+  # blackholing when a node or uplink really fails. 0 disables it.
+  bgpGracefulRestartSeconds: 15
+
+# In-fabric Git server: the IDC is air-gapped, so Argo CD pulls from here.
+gitops:
+  hub: c1
+  server:
+    name: git
+    mgmt: 192.168.200.30
+  repository: http://192.168.200.30:23232/cilium-fabric-lab.git
+  revision: main
+  # Metrics store on the hub's internal pool; every cluster's vmagent
+  # remote-writes to it across the private VRF.
+  metricsIP: 10.90.1.30
+
+fabric:
+  fabricMtu: 9216   # spine-leaf links (VXLAN overhead must fit)
+  hostMtu: 9000     # server NICs
+  evpnRouteTarget: 65000
+  vrfs:
+    - name: public
+      table: 1001
+      vni: 50001
+    - name: private
+      table: 1002
+      vni: 50002
+
+  spines:
+    - name: spine1
+      asn: 65000
+      loopback: 10.255.0.1
+      mgmt: 192.168.200.2
+    - name: spine2
+      asn: 65000
+      loopback: 10.255.0.2
+      mgmt: 192.168.200.3
+
+  # Each leaf owns rack-local L3 segments per VRF (nothing is stretched).
+  # `advertise: true` redistributes the connected segment into EVPN type-5.
+  leaves:
+    - name: leaf1
+      asn: 65101
+      loopback: 10.255.0.11
+      mgmt: 192.168.200.11
+      rack: rack1
+      segments:
+        public: {gateway: 198.18.1.1/24, advertise: false}
+        private: {gateway: 10.80.1.1/24, advertise: true}
+    - name: leaf2
+      asn: 65102
+      loopback: 10.255.0.12
+      mgmt: 192.168.200.12
+      rack: rack2
+      segments:
+        public: {gateway: 198.18.2.1/24, advertise: false}
+        private: {gateway: 10.80.2.1/24, advertise: true}
+    - name: leaf3
+      asn: 65103
+      loopback: 10.255.0.13
+      mgmt: 192.168.200.13
+      rack: rack3
+      segments:
+        public: {gateway: 198.18.3.1/24, advertise: false}
+        private: {gateway: 10.80.3.1/24, advertise: true}
+    - name: border
+      asn: 65104
+      loopback: 10.255.0.14
+      mgmt: 192.168.200.14
+      rack: edge
+      segments:
+        public: {gateway: 203.0.113.1/24, advertise: true}
+        private: {gateway: 10.89.0.1/24, advertise: true}
+
+  # Prefixes a leaf accepts from servers. Anything else is dropped, so a
+  # misbehaving node cannot hijack fabric routes.
+  serverPrefixFilter:
+    public:
+      - {prefix: 198.19.0.0/16, ge: 32, le: 32}    # public LB IPs
+    private:
+      - {prefix: 10.100.0.0/14, ge: 24, le: 24}    # PodCIDRs of every cluster
+      - {prefix: 10.90.0.0/16, ge: 32, le: 32}     # internal LB IPs
+  serverMaxPrefix: 200
+
+# Non-Kubernetes hosts attached to the border leaf.
+hosts:
+  - name: client      # external user on the "internet"
+    leaf: border
+    vrf: public
+    host: 10
+    mgmt: 192.168.200.20
+    routes: [198.19.0.0/16, 10.0.0.0/8]   # 10/8 only to prove isolation
+  - name: ops         # operator workstation on the private network
+    leaf: border
+    vrf: private
+    host: 10
+    mgmt: 192.168.200.21
+    routes: [10.64.0.0/10]
+
+# Static routes installed on every Kubernetes node. The default route stays
+# on the management NIC (image pulls); data paths are explicit.
+serverRoutes:
+  private: [10.64.0.0/10]     # node IPs, PodCIDRs, internal LB IPs
+  public: [203.0.113.0/24]    # "internet"
+
+mesh:
+  nativeRoutingCIDR: 10.100.0.0/14
+
+clusters:
+  - name: c1
+    id: 1
+    asn: 64601
+    podCIDR: 10.101.0.0/16
+    serviceCIDR: 10.211.0.0/16
+    lbPools:
+      public: 198.19.1.0/24
+      internal: 10.90.1.0/24
+    clustermeshIP: 10.90.1.10
+    gatewayIPs:
+      edge: 198.19.1.10
+      ops: 10.90.1.20
+    nodes:
+      - {name: c1-cp, role: server, leaf: leaf1, host: 11, mgmt: 192.168.200.101}
+      - {name: c1-w1, role: agent, leaf: leaf1, host: 12, mgmt: 192.168.200.102}
+      - {name: c1-w2, role: agent, leaf: leaf2, host: 11, mgmt: 192.168.200.103}
+
+  - name: c2
+    id: 2
+    asn: 64602
+    podCIDR: 10.102.0.0/16
+    serviceCIDR: 10.212.0.0/16
+    lbPools:
+      public: 198.19.2.0/24
+      internal: 10.90.2.0/24
+    clustermeshIP: 10.90.2.10
+    gatewayIPs:
+      edge: 198.19.2.10
+      ops: 10.90.2.20
+    nodes:
+      - {name: c2-cp, role: server, leaf: leaf3, host: 11, mgmt: 192.168.200.111}
+      - {name: c2-w1, role: agent, leaf: leaf3, host: 12, mgmt: 192.168.200.112}
+      - {name: c2-w2, role: agent, leaf: leaf2, host: 12, mgmt: 192.168.200.113}

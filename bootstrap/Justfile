@@ -1,0 +1,53 @@
+set quiet
+
+export KUBECONFIG := source_directory() / ".." / ".kube" / "config"
+
+default:
+    echo "Phase 1: per-cluster bootstrap (Cilium, fabric BGP, Argo CD hub)"
+    just --list
+
+# Install/upgrade every bootstrap release on a cluster (c1, c2, ...)
+[group('helm')]
+sync cluster:
+    helmfile -e {{cluster}} sync
+
+[group('helm')]
+sync-for cluster target:
+    helmfile -e {{cluster}} -l name={{target}} sync
+
+[group('helm')]
+diff cluster:
+    helmfile -e {{cluster}} diff
+
+[group('helm')]
+tmpl cluster:
+    helmfile -e {{cluster}} template
+
+[group('helm')]
+list cluster:
+    helmfile -e {{cluster}} list
+
+# Create the shared mesh CA once (git-ignored; use a secret manager in prod)
+[group('cilium')]
+ca:
+    ./hacks/gen-cilium-ca.sh
+
+[group('cilium')]
+status cluster:
+    cilium --context fabric-{{cluster}} status
+
+[group('cilium')]
+bgp cluster:
+    cilium --context fabric-{{cluster}} bgp peers
+
+[group('cilium')]
+routes cluster:
+    cilium --context fabric-{{cluster}} bgp routes advertised ipv4 unicast
+
+[group('cilium')]
+mesh cluster:
+    cilium --context fabric-{{cluster}} clustermesh status
+
+[group('argocd')]
+argocd-password:
+    kubectl --context fabric-c1 -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo

@@ -1,0 +1,82 @@
+{{- /*
+One ApplicationSet per cluster. Each scans
+  platform/stacks/<stack>/overlays/<shared overlay>/<app>.yaml  (every cluster)
+  platform/stacks/<stack>/overlays/<cluster>/<app>.yaml         (this cluster only)
+and turns every `apps:` entry into an Application named <app>-<cluster>.
+App files may contain @@key@@ tokens; they are replaced with the cluster's
+`globals` (see clusters.yaml), so one file can carry per-cluster facts such
+as Gateway IPs without templating the chart itself.
+*/ -}}
+{{- $o := "{{" -}}
+{{- $c := "}}" -}}
+{{- range $cluster := .Values.clusters }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: fabric-{{ $cluster.name }}
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: cilium-fabric-lab
+    fabric.lab/cluster: {{ $cluster.name }}
+spec:
+  goTemplate: true
+  generators:
+    - matrix:
+        generators:
+          - git:
+              repoURL: {{ $.Values.repository }}
+              revision: {{ $.Values.revision }}
+              files:
+{{- range $.Values.sharedOverlays }}
+                - path: platform/stacks/*/overlays/{{ . }}/*.yaml
+{{- end }}
+                - path: platform/stacks/*/overlays/{{ $cluster.name }}/*.yaml
+          - list:
+              elementsYaml: '{{ $o }} $apps := get . "apps" {{ $c }}{{ $o }} if $apps {{ $c }}{{ $o }} toJson $apps {{ $c }}{{ $o }} else {{ $c }}[]{{ $o }} end {{ $c }}'
+  template:
+    metadata:
+      name: '{{ $o }} .name {{ $c }}-{{ $cluster.name }}'
+      namespace: argocd
+      labels:
+        fabric.lab/cluster: {{ $cluster.name }}
+        fabric.lab/layer: '{{ $o }} index (splitList "/" .path.path) 2 {{ $c }}'
+      annotations:
+        argocd.argoproj.io/sync-wave: '{{ $o }} default "0" (get . "syncWave") {{ $c }}'
+    spec:
+      project: '{{ $o }} default "{{ $.Values.project }}" (get . "project") {{ $c }}'
+      destination:
+        server: {{ $cluster.server }}
+        namespace: '{{ $o }} .namespace {{ $c }}'
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+          - SkipDryRunOnMissingResource=true
+          - RespectIgnoreDifferences=true
+        retry:
+          limit: 10
+          backoff:
+            duration: 10s
+            factor: 2
+            maxDuration: 3m
+  templatePatch: |
+    {{ $o }}- $spec := dict {{ $c }}
+    {{ $o }}- if hasKey . "sources" {{ $c }}
+    {{ $o }}-   $_ := set $spec "sources" .sources {{ $c }}
+    {{ $o }}- else {{ $c }}
+    {{ $o }}-   $_ := set $spec "source" .source {{ $c }}
+    {{ $o }}- end {{ $c }}
+    {{ $o }}- if hasKey . "ignoreDifferences" {{ $c }}
+    {{ $o }}-   $_ := set $spec "ignoreDifferences" .ignoreDifferences {{ $c }}
+    {{ $o }}- end {{ $c }}
+    {{ $o }}- $text := toYaml $spec {{ $c }}
+{{- range $k, $v := $cluster.globals }}
+    {{ $o }}- $text = replace "@@{{ $k }}@@" "{{ $v }}" $text {{ $c }}
+{{- end }}
+    spec:
+    {{ $o }}- $text | nindent 2 {{ $c }}
+{{- end }}

@@ -1,0 +1,32 @@
+# Gateway API implementation for north-south L7. Its proxies are ordinary
+# pods behind a LoadBalancer Service, so the path needs no TPROXY and the
+# gateway data plane is not restarted by Cilium upgrades.
+apps:
+  - name: envoy-gateway
+    namespace: envoy-gateway-system
+    project: fabric
+    syncWave: "0"
+    source:
+      repoURL: docker.io/envoyproxy
+      chart: gateway-helm
+      targetRevision: 1.10.1
+      helm:
+        releaseName: envoy-gateway
+        values: |
+          crds:
+            gatewayAPI:
+              # The ValidatingAdmissionPolicy blocks Argo CD server-side apply
+              # of the bundled CRDs on re-sync.
+              safeUpgradePolicy:
+                enabled: false
+
+          deployment:
+            replicas: 1
+            envoyGateway:
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: 500m
+                  memory: 512Mi

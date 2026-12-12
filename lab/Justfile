@@ -1,0 +1,56 @@
+set quiet
+
+LAB := "fabric"
+NETSHOOT := "nicolaka/netshoot:v0.15"
+
+default:
+    echo "Phase 0: emulated bare-metal IDC (containerlab)"
+    just --list
+
+# Render topology, FRR, K3s and Helmfile env files from plan.yaml
+[group('plan')]
+gen:
+    python3 gen.py
+
+# Fail if generated files drifted from plan.yaml
+[group('plan')]
+check:
+    python3 gen.py --check
+
+# Deploy fabric + K3s nodes, then export kubeconfigs
+[group('lab')]
+up:
+    containerlab deploy -t fabric.clab.yml --reconfigure
+    ./scripts/kubeconfig.sh
+
+[group('lab')]
+down:
+    containerlab destroy -t fabric.clab.yml --cleanup
+
+[group('lab')]
+inspect:
+    containerlab inspect -t fabric.clab.yml
+
+[group('lab')]
+kubeconfig:
+    ./scripts/kubeconfig.sh
+
+# Run vtysh on a router, e.g. just lab vtysh border "show ip route vrf public"
+[group('debug')]
+vtysh router cmd="show bgp vrf all summary":
+    docker exec clab-{{LAB}}-{{router}} vtysh -c "{{cmd}}"
+
+# Shell inside a node (busybox for K3s nodes)
+[group('debug')]
+sh node:
+    docker exec -it clab-{{LAB}}-{{node}} sh
+
+# Full toolbox (tcpdump, ss, iptables, nft) in a node's network namespace
+[group('debug')]
+netshoot node:
+    docker run --rm -it --privileged --net container:clab-{{LAB}}-{{node}} {{NETSHOOT}}
+
+# curl from the external client, e.g. just lab curl 198.19.1.10 podinfo.fabric.lab
+[group('debug')]
+curl ip host="":
+    docker exec clab-{{LAB}}-client curl -s -m3 {{ if host != "" { "-H 'Host: " + host + "'" } else { "" } }} http://{{ip}}/

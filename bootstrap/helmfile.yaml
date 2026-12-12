@@ -1,0 +1,12 @@
+# Phase 1: everything a cluster needs before Argo CD can take over.
+# Run per cluster: `helmfile -e c1 sync` / `helmfile -e c2 sync` (or `just b sync c1`).
+bases:
+  - bases/helmDefaults.yaml
+  - bases/envs.yaml.gotmpl
+
+helmfiles:
+  - releases/cilium/helmfile.gotmpl
+  - releases/cilium-fabric/helmfile.gotmpl
+  - releases/argocd/helmfile.gotmpl
+
+missingFileHandler: Error

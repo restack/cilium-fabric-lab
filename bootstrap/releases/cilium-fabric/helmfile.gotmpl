@@ -1,0 +1,22 @@
+---
+bases:
+  - ../../bases/helmDefaults.yaml
+  - ../../bases/envs.yaml.gotmpl
+
+---
+repositories:
+  - name: bedag
+    url: https://bedag.github.io/helm-charts/
+
+releases:
+  # BGP peering, advertisements and LB IP pools: how this cluster plugs into
+  # the fabric. Kept out of Argo CD on purpose: it is what makes Argo CD's own
+  # endpoints reachable.
+  - name: cilium-fabric
+    chart: bedag/raw
+    version: {{ .Values.versions.bedagRaw }}
+    namespace: kube-system
+    labels:
+      layer: network
+    values:
+      - values/clusters/{{ .Values.cluster.name }}.yaml

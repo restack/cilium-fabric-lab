@@ -1,0 +1,24 @@
+# Lab state
+.kube/
+lab/clab-*/
+lab/.fabric.clab.yml.bak
+lab/*.clab.yml.bak
+
+# Secrets (shared mesh CA etc.) - never commit
+bootstrap/secrets/
+
+# Agent goal tracking
+.fablize/
+
+# Python / editor noise
+__pycache__/
+*.pyc
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.bak
+
+# Claude Code local settings
+.claude/settings.local.json
+CLAUDE.local.md

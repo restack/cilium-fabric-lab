@@ -1,0 +1,29 @@
+# Hubble UI on the ops Gateway (private VRF only).
+apps:
+  - name: hubble-ui-route
+    namespace: kube-system
+    project: fabric
+    syncWave: "10"
+    source:
+      repoURL: https://bedag.github.io/helm-charts
+      chart: raw
+      targetRevision: 2.0.2
+      helm:
+        releaseName: hubble-ui-route
+        values: |
+          resources:
+            - apiVersion: gateway.networking.k8s.io/v1
+              kind: HTTPRoute
+              metadata:
+                name: hubble-ui
+                namespace: kube-system
+              spec:
+                parentRefs:
+                  - name: ops
+                    namespace: infra
+                hostnames:
+                  - hubble-@@cluster@@.ops.fabric.lab
+                rules:
+                  - backendRefs:
+                      - name: hubble-ui
+                        port: 80

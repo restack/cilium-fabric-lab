@@ -1,0 +1,206 @@
+# Design Decisions
+
+How the goals in [00-design-goals.md](00-design-goals.md) are met. Each item
+says what was chosen, why, and whether it is implemented in this repo
+(**done**), measured in the lab (**measured**), or a documented option (**option**).
+
+## Fabric and BGP
+
+### 1. Public/private separation enforced by policy, not NIC names - done
+Separate NIC groups (`bond0`/`bond1` on a typical server) are not enough on
+their own. The split is enforced in three independent places:
+
+- **Fabric:** each leaf has VRF `public` and VRF `private`, each with its own
+  L3VNI. There is no route leaking between them.
+- **Cilium:** two `CiliumBGPPeerConfig`s, each bound to its own
+  `CiliumBGPAdvertisement` by label. The public peer only gets public LB IPs;
+  the private peer gets PodCIDRs and internal LB IPs.
+- **Leaf ingress filter:** the leaf accepts only PodCIDR `/24`s and LB `/32`s
+  from the allowed ranges, with a max-prefix limit. A misconfigured node cannot
+  hijack fabric routes. Nothing is advertised back to the nodes.
+
+`verify.sh` checks that VRF public carries no `10/8` prefix and VRF private no
+public LB prefix, and that the external client cannot reach pod IPs or the ops
+Gateway.
+
+### 2. BGP v2 API, one ClusterConfig per rack, dynamic neighbors - done
+The legacy `CiliumBGPPeeringPolicy` is not used; everything is `cilium.io/v2`.
+Nodes select their rack's config by `topology.kubernetes.io/zone`, and leaves
+accept sessions from anywhere in the rack segment (`bgp listen range`). The
+number of BGP objects grows with racks, not nodes, and adding a node needs no
+switch change - the "same operating model at scale" requirement.
+
+### 3. L3-only racks, nothing stretched - done
+Rack segments are local to one leaf; EVPN is used only for VRF/L3VNI (type-5).
+No L2 VNIs, no MAC mobility, no ARP suppression edge cases.
+
+### 4. How nodes reach remote PodCIDRs - done
+Cilium's BGP control plane advertises only; it never imports routes. With
+`autoDirectNodeRoutes: false` the node still needs a path to every remote
+PodCIDR (pitfall 1 in the design goals). Each node carries a
+single static aggregate (`10.64.0.0/10 via <rack private gateway>`); the fabric
+holds the specifics. Node-to-node and API reachability therefore never depend
+on Cilium, which is what makes it safe to let Argo CD manage Cilium.
+
+These routes must be owned by the host network manager (systemd-networkd,
+netplan): the kernel drops routes through an interface when it goes down and
+does not restore them on link up. In the lab, a flapped `pub0` silently lost
+its route and blackholed half of the Gateway traffic until it was re-applied.
+
+### 5. Maglev consistent hashing - done
+With ECMP, a node failure re-hashes flows to other nodes. Maglev makes every
+node pick the same backend for a given flow, so surviving connections land on
+the same backend after the re-hash (matters for `externalTrafficPolicy: Cluster`).
+
+### 6. Graceful restart vs failover time - measured
+Graceful restart keeps leaf routes while a cilium-agent restarts, which happens
+on every Cilium upgrade, and makes peer-config changes nearly hitless. The
+cost shows up when a node or uplink really fails. Measured (one of two edge
+proxies loses its public uplink, new connection every 200 ms):
+
+| GR | Failed new connections | Reconverged after |
+|----|------------------------|-------------------|
+| 15 s (default) | 18-20% | ~22 s (hold 9 s + restart 15 s) |
+| off | 5-8% | ~8 s (hold time) |
+
+Changing a `CiliumBGPPeerConfig` resets every session at once: 1 failed
+request with GR, a ~1.6 s full outage without. Default stays at 15 s because
+Cilium is upgraded often; tune it with `cilium.bgpGracefulRestartSeconds` in
+the plan. BFD is not available in Cilium's BGP control plane, so faster
+detection needs physical link-down on the leaf port (real NICs) or a shorter
+hold time.
+
+### 7. Weighted ECMP - option
+ECMP is per next hop: a leaf with one node gets the same share as a leaf with
+two. FRR supports BGP link-bandwidth (`bgp bestpath bandwidth`); Cilium can
+set communities but not the link-bandwidth extended community, so weighting
+would have to be applied on the leaf per neighbor count.
+
+## Cilium datapath
+
+### 8. netkit + BPF host routing - done
+Pods use netkit devices (kernel >= 6.8). Verified: `Device Mode: netkit`,
+`Routing: Network Native, Host BPF`.
+
+### 9. XDP - option
+`loadBalancer.acceleration: best-effort` attaches XDP only where the driver
+supports it (not on containerlab veths). Use `native` on mlx5/ice/i40e NICs.
+
+### 10. BIG TCP / bandwidth manager - option
+`enableIPv4BIGTCP` needs mlx4/mlx5/ice NICs. The bandwidth manager (EDT + BBR)
+is on in the shared values but off in this lab: `net.core.default_qdisc` is not
+per network namespace, so it cannot work inside container nodes.
+
+### 11. DSR - option
+`loadBalancer.mode: dsr` (or `hybrid`) avoids SNAT and the return hop for
+`externalTrafficPolicy: Cluster` services. With native routing use
+`dsrDispatch: opt` or `ipip`; check that the fabric forwards IP options.
+
+### 12. WireGuard - option
+ClusterMesh mTLS covers only the control plane; pod data is unencrypted by
+default. `cilium.wireguard: true` in the plan enables transparent encryption.
+Because the node IP is the private address, WireGuard tunnels stay on the
+east-west network. Every cluster in the mesh must enable it, and UDP 51871 must
+be allowed between clusters. Off by default so the fabric sees native pod IPs.
+
+### 13. IPv6 dual-stack - option
+On the roadmap. The fabric underlay already runs unnumbered over IPv6
+link-local; adding IPv6 PodCIDRs and `ipv6/unicast` families is mostly a plan
+change.
+
+## Gateway API
+
+### 14. Envoy Gateway instead of Cilium's embedded Gateway - done (finding)
+First attempt: Cilium 1.20 `gatewayAPI.enabled`. Gateway IPs were allocated and
+advertised correctly, the TCP SYN reached the node and hit Cilium's iptables
+`TPROXY` rule (counter increased), the Envoy listener was bound - but no SYN-ACK
+was ever sent. That matches the TPROXY transparent-socket delivery regression
+seen on kernel 6.17+ in the homelab (the host here runs 7.0). The eBPF
+alternative (`bpf.tproxy=true`) is beta and incompatible with netkit.
+
+Envoy Gateway runs its proxies as ordinary pods behind a LoadBalancer Service:
+
+- no TPROXY in the path; works with netkit
+- the gateway data plane is not restarted by Cilium upgrades (frequent)
+- `externalTrafficPolicy: Local` on the proxy Service: only nodes running a
+  proxy advertise the Gateway IP, and the client IP is preserved
+- replicas of each Gateway are spread with a hard `topologySpreadConstraint`
+  (`matchLabelKeys: gateway.envoyproxy.io/owning-gateway-name`). With only a
+  preferred anti-affinity both proxies landed on one node, and losing that
+  node's uplink took the Gateway down completely: a dead uplink does not make
+  the pod unready, so Kubernetes never reschedules it
+- Gateway `spec.infrastructure` labels/annotations select the LB pool and
+  request the IP, so the same BGP/LB-IPAM policy covers Gateways and Services
+
+Cilium's L7 proxy (`cilium-envoy`) stays enabled for L7 policy and Hubble L7.
+
+## Multi-cluster
+
+### 15. KVStoreMesh, API server on an internal LB IP - done
+`clustermesh-apiserver` is exposed as a LoadBalancer on the **internal** pool,
+so the mesh control plane is reachable only over VRF private. KVStoreMesh
+caches remote state locally so agents do not each hold remote etcd sessions.
+
+### 16. Declarative mesh with a shared CA, deterministic certificates - done
+`clustermesh.config.clusters` is rendered from the plan (no `cilium clustermesh
+connect`). Certificates use `tls.auto.method: cronJob` and reuse a pre-seeded
+`kube-system/cilium-ca`, so:
+
+- every cluster trusts the same root (required by ClusterMesh)
+- `helm template` output is deterministic, so Argo CD can own Cilium without a
+  permanent diff (the `helm` method generates new certificates on each render)
+- the CA never appears in Git or Helm values (production: a secret manager)
+
+### 17. MCS-API - option
+Cilium 1.20 supports `ServiceExport`/`ServiceImport`
+(`clustermesh.mcsapi.enabled`). The lab uses the `service.cilium.io/global`
+annotation; MCS-API is the portable alternative.
+
+## Operations
+
+### 18. Cilium as a Kubernetes add-on: Helmfile day 0, Argo CD day 2 - done
+Cilium is not installed by node provisioning (Ansible/kubespray in many IDCs).
+Node provisioning only disables the built-in CNI and kube-proxy (K3s:
+`--flannel-backend=none --disable-kube-proxy`; kubespray:
+`kube_network_plugin: cni`, `kube_proxy_remove: true`). Then:
+
+1. Helmfile installs Cilium and the fabric BGP resources (Argo CD needs a CNI).
+2. Argo CD adopts the same releases from the same values files.
+3. Every later change is a Git commit; per-cluster version pins allow canaries.
+4. Helmfile remains the break-glass path. Spokes are reached over node IPs, so
+   the hub can always repair a spoke's Cilium.
+
+Measured: adoption kept every resource but rolled the agents once, because
+Helmfile rendered with Helm 3.19 and Argo CD 3.6 renders with Helm 4.3.3
+(identical inputs give a different `cilium-configmap-checksum`). Bootstrap
+with the same Helm major as Argo CD to make the handover a no-op.
+
+### 19. Air-gapped GitOps - done (lab) / option (registry)
+Argo CD pulls from an in-fabric Git server. A real air-gapped IDC also needs a
+registry mirror for images and Helm/OCI charts (Harbor proxy cache).
+
+### 20. Single source of truth for the network - done
+`lab/plan.yaml` renders switch configs, node configs, Cilium values, BGP
+resources and Argo CD cluster facts. A prefix, ASN or rack change cannot drift
+between the network team's config and the cluster's BGP config.
+
+### 21. Observability across the fabric - done
+vmagent in every cluster remote-writes to VictoriaMetrics on the hub over the
+internal LB IP; Grafana loads the dashboards shipped with the Cilium chart.
+Alert on `cilium_drop_count_total`, `cilium_bpf_map_pressure`,
+`cilium_bgp_*` session state and Envoy upstream errors.
+
+### 22. Tetragon - option (opt-in overlay)
+`platform/stacks/03-security/overlays/disabled/tetragon.yaml` ships Tetragon
+1.8 with two TracingPolicies (writes to credentials/K3s state; TCP connects
+leaving the private space). Move it to `overlays/mesh` to enable.
+
+## Lab-only findings
+
+### 23. Nested Cilium needs the node cgroup - done
+With nodes as containers, cilium-agent auto-mounted cgroup2 inside its own
+cgroup namespace and attached socket-LB to its own container cgroup. Pods then
+sent ClusterIP traffic untranslated out of the node. Fix (as on kind):
+`cgroup.autoMount.enabled: false`, `cgroup.hostRoot: /sys/fs/cgroup`, rendered
+only when `cilium.containerNodes: true`. Found by listing cgroup BPF
+attachments with `bpftool cgroup tree` from the host.

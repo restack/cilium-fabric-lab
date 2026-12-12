@@ -1,0 +1,108 @@
+# Runbook
+
+## Bring-up
+
+```bash
+just up        # lab up -> CA -> helmfile c1, c2 -> publish Git -> register c2 -> root app
+just verify    # full end-to-end checks (add --quick to skip the failover test)
+just down      # destroy the lab
+```
+
+Step by step (what `just up` runs):
+
+| Step | Command | Result |
+|------|---------|--------|
+| 0 | `just lab gen` | Re-render generated files after editing `lab/plan.yaml` |
+| 1 | `just lab up` | Fabric + K3s nodes; kubeconfig in `.kube/config` (contexts `fabric-c1`, `fabric-c2`) |
+| 2 | `just bootstrap ca` | Shared mesh CA in `bootstrap/secrets/` (git-ignored) |
+| 3 | `just bootstrap sync c1` / `c2` | Cilium, cilium-fabric (BGP + LB IPAM), Argo CD on the hub |
+| 4 | `just platform publish` | Working tree -> in-fabric Git (`http://192.168.200.30:23232`) |
+| 5 | `just platform register` | Spoke clusters -> hub Argo CD (cluster Secrets) |
+| 6 | `just platform root` | Root Application; Argo CD adopts Cilium and deploys the rest |
+
+## Day-2: change Cilium
+
+Cilium is owned by Argo CD after step 6. Helmfile is for day 0 and break-glass.
+
+1. Edit `bootstrap/releases/cilium/values/default.yaml` (all clusters) or the
+   toggles / versions in `lab/plan.yaml` (then `just lab gen`).
+2. Review offline: `just platform render c1 | less` or `just bootstrap diff c1`.
+3. `just platform publish` (in a real setup: merge the PR).
+4. Argo CD syncs `cilium-c1` and `cilium-c2`. Watch with `just platform apps`.
+
+Canary upgrade: pin a version on one cluster first.
+
+```yaml
+# lab/plan.yaml
+clusters:
+  - name: c2
+    versions:
+      cilium: 1.20.6   # c2 first; drop the override once c1 follows
+```
+
+ClusterMesh tolerates one minor version of skew between clusters.
+
+## Day-2: change BGP
+
+Any change to a `CiliumBGPPeerConfig` (timers, graceful restart, families)
+resets every session that uses it, on every node at once. With graceful
+restart on this costs ~1 request (measured); without it, a ~1.6 s outage.
+When GR is off, split the change per rack (one PeerConfig per rack) and roll
+it rack by rack. Advertisement and pool changes do not reset sessions.
+
+Graceful restart time: `cilium.bgpGracefulRestartSeconds` in `lab/plan.yaml`
+(trade-off measured in [05-verification.md](05-verification.md)).
+
+## Break-glass (Argo CD unavailable or a bad Cilium change)
+
+Node and API reachability do not depend on Cilium: node IPs sit on the
+private segment and every node has a static route over the fabric.
+
+```bash
+# stop Argo CD from re-applying the bad revision
+kubectl --context fabric-c1 -n argocd patch application cilium-c1 --type merge \
+  -p '{"spec":{"syncPolicy":{"automated":null}}}'
+# re-apply known-good values directly
+just bootstrap sync-for c1 cilium
+# fix Git, publish, then restore automated sync (or let the root app do it)
+```
+
+## Add a node or a rack
+
+1. Add the node (and, for a new rack, the leaf) to `lab/plan.yaml`.
+2. `just lab gen` - a new rack also gets a new `CiliumBGPClusterConfig`.
+3. Redeploy the lab (`just lab up`), then `just platform publish`.
+
+Leaves use BGP dynamic neighbors per rack segment, so in a real fabric adding
+a node to an existing rack needs no switch change.
+
+## Enable Tetragon
+
+```bash
+git mv platform/stacks/03-security/overlays/disabled/tetragon.yaml \
+       platform/stacks/03-security/overlays/mesh/tetragon.yaml
+just platform publish
+kubectl --context fabric-c1 -n kube-system logs ds/tetragon -c export-stdout -f
+```
+
+## Access
+
+| What | From | How |
+|------|------|-----|
+| Apps (edge Gateway) | `client` | `just lab curl 198.19.1.10 podinfo.fabric.lab` |
+| Hubble UI | `ops` | `docker exec clab-fabric-ops curl -H 'Host: hubble-c1.ops.fabric.lab' http://10.90.1.20/` |
+| Argo CD UI | host | `kubectl --context fabric-c1 -n argocd port-forward svc/argocd-server 8080:80` |
+| Argo CD password | host | `just bootstrap argocd-password` |
+| Grafana | host | `kubectl --context fabric-c1 -n monitoring port-forward svc/grafana 3000:80` |
+
+## Troubleshooting
+
+| Symptom | Check |
+|---------|-------|
+| Node NotReady after `lab up` | `docker logs clab-fabric-<node>`; `just lab vtysh <leaf>` (is the rack segment in EVPN?) |
+| BGP session down | `just bootstrap bgp c1`; `just lab vtysh leaf1 "show bgp vrf all summary"` |
+| LB IP not reachable | Service label `bgp.fabric.lab/exposure`? `just lab vtysh border "show ip route vrf public"`; with ETP=Local, are endpoints ready? |
+| Prefix rejected by leaf | `just lab vtysh leaf1 "show bgp vrf private neighbors <ip> received-routes"` vs prefix lists |
+| Cross-cluster traffic fails | `just bootstrap mesh c1`; is the remote PodCIDR in `show ip route vrf private`? |
+| Packet path | `just lab netshoot <node>` then `tcpdump -ni any`; pod traffic exits `prv0`, LB traffic enters `pub0` |
+| Gateway 503/timeout | `kubectl -n envoy-gateway-system get pods`; backend reachable pod-to-pod? |

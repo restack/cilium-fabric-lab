@@ -1,0 +1,153 @@
+# =========================
+# Cilium 1.20 - shared values for every fabric-attached cluster
+# =========================
+# Design: BGP-routed native datapath on an EVPN/VXLAN fabric.
+#   - no overlay inside Kubernetes (the fabric already provides one)
+#   - no node-to-node routes from Cilium: the fabric learns PodCIDRs via BGP
+#   - LB IPs are advertised by the nodes themselves (no MetalLB, no L2)
+
+kubeProxyReplacement: true
+k8sServicePort: 6443
+
+# =========================
+# Routing
+# =========================
+routingMode: native
+# Routes to other nodes' PodCIDRs come from the fabric, never from Cilium.
+autoDirectNodeRoutes: false
+
+ipam:
+  mode: cluster-pool
+  operator:
+    clusterPoolIPv4MaskSize: 24
+
+# eth0 = out-of-band management (default route, image pulls)
+# pub0 = north-south (VRF public), prv0 = east-west (VRF private, node IP)
+devices:
+  - eth0
+  - pub0
+  - prv0
+
+bpf:
+  masquerade: true
+  hostLegacyRouting: false
+  # netkit replaces veth pairs: pod egress runs in the pod's own netns with
+  # no backlog queue hop (kernel >= 6.8).
+  datapathMode: netkit
+
+enableIPv4Masquerade: true
+
+# =========================
+# Service load-balancing
+# =========================
+loadBalancer:
+  # Maglev keeps backend selection identical on every node, so flows survive
+  # when the fabric re-hashes ECMP after a node or link failure.
+  algorithm: maglev
+
+# EDT rate-limiting + BBR for pods (bare metal; disabled in the lab, see
+# values/clusters/<cluster>.yaml).
+bandwidthManager:
+  enabled: true
+  bbr: true
+
+# =========================
+# BGP control plane + LB IPAM (resources live in the cilium-fabric release)
+# =========================
+bgpControlPlane:
+  enabled: true
+  statusReport:
+    enabled: true
+
+# Only Services explicitly selected by a pool get an LB IP.
+defaultLBServiceIPAM: lbipam
+
+l2announcements:
+  enabled: false
+
+# =========================
+# Gateway API / L7
+# =========================
+# North-south L7 is served by Envoy Gateway (platform/stacks/00-core). Cilium's
+# embedded Gateway relies on iptables TPROXY delivery to Envoy, which is broken
+# on kernels >= 6.17 (docs/03-design-decisions.md). cilium-envoy stays for L7
+# policy and Hubble L7 visibility.
+gatewayAPI:
+  enabled: false
+
+envoy:
+  enabled: true
+
+# =========================
+# ClusterMesh (cluster-specific parts in values/clusters/<cluster>.yaml)
+# =========================
+clustermesh:
+  useAPIServer: true
+  apiserver:
+    replicas: 1
+    kvstoremesh:
+      enabled: true
+    service:
+      type: LoadBalancer
+      labels:
+        bgp.fabric.lab/exposure: internal
+    # cronJob (not helm): manifests stay deterministic so Argo CD shows no
+    # perpetual diff; certgen reuses the shared kube-system/cilium-ca secret.
+    tls:
+      auto:
+        enabled: true
+        method: cronJob
+        schedule: "0 0 1 */4 *"
+
+# =========================
+# Observability
+# =========================
+hubble:
+  enabled: true
+  tls:
+    auto:
+      enabled: true
+      method: cronJob
+      schedule: "0 0 1 */4 *"
+  relay:
+    enabled: true
+  ui:
+    enabled: true
+  metrics:
+    enableOpenMetrics: true
+    dashboards:
+      enabled: true
+    enabled:
+      - dns
+      - drop
+      - tcp
+      - flow
+      - port-distribution
+      - icmp
+      - "httpV2:exemplars=true;labelsContext=source_namespace,source_workload,destination_namespace,destination_workload"
+
+prometheus:
+  enabled: true
+
+# Grafana dashboards shipped with the chart (ConfigMaps picked up by the
+# Grafana sidecar), so they always match the running Cilium version.
+dashboards:
+  enabled: true
+
+operator:
+  replicas: 1
+  prometheus:
+    enabled: true
+  dashboards:
+    enabled: true
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+
+rollOutCiliumPods: true

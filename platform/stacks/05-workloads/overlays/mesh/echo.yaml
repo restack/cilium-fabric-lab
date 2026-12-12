@@ -1,0 +1,96 @@
+# North-south probe: public LoadBalancer with externalTrafficPolicy=Local.
+# Only nodes running an echo pod advertise the LB IP, and the client source
+# IP is preserved (GET /clientip).
+apps:
+  - name: demo-echo
+    namespace: demo
+    project: fabric
+    syncWave: "20"
+    source:
+      repoURL: https://bedag.github.io/helm-charts
+      chart: raw
+      targetRevision: 2.0.2
+      helm:
+        releaseName: demo-echo
+        values: |
+          resources:
+            - apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: echo
+                namespace: demo
+                labels:
+                  app.kubernetes.io/name: echo
+                  app.kubernetes.io/component: probe
+                  app.kubernetes.io/part-of: fabric-demo
+              spec:
+                replicas: 2
+                selector:
+                  matchLabels:
+                    app.kubernetes.io/name: echo
+                template:
+                  metadata:
+                    labels:
+                      app.kubernetes.io/name: echo
+                      app.kubernetes.io/part-of: fabric-demo
+                  spec:
+                    topologySpreadConstraints:
+                      - maxSkew: 1
+                        topologyKey: kubernetes.io/hostname
+                        whenUnsatisfiable: DoNotSchedule
+                        labelSelector:
+                          matchLabels:
+                            app.kubernetes.io/name: echo
+                    securityContext:
+                      runAsNonRoot: true
+                      runAsUser: 65534
+                      seccompProfile:
+                        type: RuntimeDefault
+                    containers:
+                      - name: echo
+                        image: registry.k8s.io/e2e-test-images/agnhost:2.68.0
+                        args: ["netexec", "--http-port=8080"]
+                        ports:
+                          - name: http
+                            containerPort: 8080
+                        readinessProbe:
+                          httpGet:
+                            path: /healthz
+                            port: http
+                          periodSeconds: 5
+                        livenessProbe:
+                          httpGet:
+                            path: /healthz
+                            port: http
+                          initialDelaySeconds: 5
+                          periodSeconds: 10
+                        resources:
+                          requests:
+                            cpu: 10m
+                            memory: 16Mi
+                          limits:
+                            cpu: 200m
+                            memory: 64Mi
+                        securityContext:
+                          allowPrivilegeEscalation: false
+                          readOnlyRootFilesystem: true
+                          capabilities:
+                            drop: ["ALL"]
+
+            - apiVersion: v1
+              kind: Service
+              metadata:
+                name: echo
+                namespace: demo
+                labels:
+                  app.kubernetes.io/name: echo
+                  bgp.fabric.lab/exposure: public
+              spec:
+                type: LoadBalancer
+                externalTrafficPolicy: Local
+                selector:
+                  app.kubernetes.io/name: echo
+                ports:
+                  - name: http
+                    port: 80
+                    targetPort: http

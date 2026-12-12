@@ -1,0 +1,7 @@
+---
+helmDefaults:
+  atomic: true
+  wait: true
+  timeout: 600
+  cleanupOnFail: false
+  recreatePods: false

@@ -1,0 +1,17 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: {{ .Values.project }}
+  namespace: argocd
+spec:
+  description: Fabric lab platform (every cluster in the mesh)
+  sourceRepos:
+    - "*"
+  destinations:
+{{- range .Values.clusters }}
+    - server: {{ .server }}
+      namespace: "*"
+{{- end }}
+  clusterResourceWhitelist:
+    - group: "*"
+      kind: "*"

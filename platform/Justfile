@@ -1,0 +1,55 @@
+set quiet
+
+export KUBECONFIG := source_directory() / ".." / ".kube" / "config"
+HUB := shell('python3 -c "import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))[\"gitops\"][\"hub\"])" "$1"', source_directory() / ".." / "lab" / "plan.yaml")
+
+default:
+    echo "Phase 2: Argo CD hub-and-spoke GitOps"
+    just --list
+
+# Render one cluster's apps offline, exactly as the ApplicationSet would
+[group('validate')]
+render cluster:
+    python3 hacks/render.py {{cluster}}
+
+# Render every cluster (incl. disabled overlays) and the gitops chart
+[group('validate')]
+validate:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    helm template fabric-platform gitops -f gitops/values.yaml -f gitops/clusters.yaml >/dev/null
+    for c in $(python3 -c 'import yaml; [print(c["name"]) for c in yaml.safe_load(open("gitops/clusters.yaml"))["clusters"]]'); do
+      n=$(python3 hacks/render.py "$c" --overlay mesh --overlay disabled | grep -c '^kind:')
+      echo "$c: ${n} objects rendered"
+    done
+
+# Push the working tree to the in-fabric Git server Argo CD watches
+[group('gitops')]
+publish:
+    ./hacks/publish.sh
+
+# Register every spoke cluster with the hub Argo CD
+[group('gitops')]
+register:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    python3 - <<'PY' | while read -r name server; do ./hacks/register-cluster.sh "fabric-{{HUB}}" "fabric-${name}" "${name}" "${server}"; done
+    import yaml
+    for c in yaml.safe_load(open("gitops/clusters.yaml"))["clusters"]:
+        if c["server"] != "https://kubernetes.default.svc":
+            print(c["name"], c["server"])
+    PY
+
+# Apply the root Application (once)
+[group('gitops')]
+root:
+    kubectl --context fabric-{{HUB}} apply -f apps-lab.yaml
+
+[group('gitops')]
+apps:
+    kubectl --context fabric-{{HUB}} -n argocd get applications -o custom-columns=NAME:.metadata.name,SYNC:.status.sync.status,HEALTH:.status.health.status,REV:.status.sync.revision
+
+# Force Argo CD to re-read Git now
+[group('gitops')]
+refresh:
+    kubectl --context fabric-{{HUB}} -n argocd get applications -o name | xargs -I{} kubectl --context fabric-{{HUB}} -n argocd annotate {} argocd.argoproj.io/refresh=hard --overwrite >/dev/null

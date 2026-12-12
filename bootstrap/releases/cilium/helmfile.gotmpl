@@ -1,0 +1,34 @@
+---
+bases:
+  - ../../bases/helmDefaults.yaml
+  - ../../bases/envs.yaml.gotmpl
+
+---
+repositories:
+  - name: cilium
+    url: https://helm.cilium.io/
+
+releases:
+  - name: cilium
+    chart: cilium/cilium
+    version: {{ .Values.versions.cilium }}
+    namespace: kube-system
+    labels:
+      layer: network
+    # The clustermesh LoadBalancer only gets an IP once cilium-fabric creates
+    # the pools, so readiness is checked by the postsync hook instead.
+    wait: false
+    atomic: false
+    hooks:
+      - events: ["presync"]
+        showlogs: true
+        command: ../../hacks/ensure-cilium-ca.sh
+        args: ["{{ .Values.cluster.kubeContext }}"]
+      - events: ["postsync"]
+        showlogs: true
+        command: ../../hacks/wait-cilium.sh
+        args: ["{{ .Values.cluster.kubeContext }}"]
+    # Same files Argo CD uses after handover (platform/stacks/00-core/overlays/<cluster>)
+    values:
+      - values/default.yaml
+      - values/clusters/{{ .Values.cluster.name }}.yaml

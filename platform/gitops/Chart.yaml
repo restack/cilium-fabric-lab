@@ -1,0 +1,6 @@
+apiVersion: v2
+name: fabric-gitops
+description: Hub Argo CD app-of-apps - one ApplicationSet per cluster in the mesh
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

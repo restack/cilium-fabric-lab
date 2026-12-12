@@ -1,0 +1,59 @@
+# =========================
+# Argo CD (hub) - lab sizing
+# =========================
+global:
+  domain: argocd.ops.fabric.lab
+
+configs:
+  repositories:
+    # OCI Helm registry (Envoy Gateway chart)
+    envoy-gateway:
+      name: envoy-gateway
+      type: helm
+      url: docker.io/envoyproxy
+      enableOCI: "true"
+  params:
+    # TLS terminates at the ops Gateway
+    server.insecure: true
+  cm:
+    # Cilium resources are owned by Cilium itself, not by Git
+    resource.exclusions: |
+      - apiGroups: ["cilium.io"]
+        kinds: ["CiliumIdentity", "CiliumEndpoint", "CiliumEndpointSlice", "CiliumNode"]
+        clusters: ["*"]
+
+controller:
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+
+server:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+
+repoServer:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+
+applicationSet:
+  resources:
+    requests:
+      cpu: 25m
+      memory: 64Mi
+
+redis:
+  resources:
+    requests:
+      cpu: 25m
+      memory: 64Mi
+
+dex:
+  enabled: false
+
+notifications:
+  enabled: false
