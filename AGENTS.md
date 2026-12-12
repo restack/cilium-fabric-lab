@@ -33,7 +33,7 @@ lab/            plan.yaml (source of truth), gen.py, templates/, configs/ (gener
 bootstrap/      helmfile.yaml, releases/{cilium,cilium-fabric,argocd}, hacks/, bases/envs
 platform/       gitops/ (ApplicationSet chart), stacks/NN-*/overlays/{mesh,c1,c2,disabled}
 tests/          verify.sh (end-to-end)
-docs/           goals, architecture, IP plan, design decisions, runbook, verification
+docs/           goals, architecture, IP plan, design decisions, runbook, verification, guidelines
 ```
 
 ## Common Commands

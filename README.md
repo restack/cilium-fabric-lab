@@ -73,6 +73,7 @@ docs/                   goals, architecture, IP plan, decisions, runbook, result
 4. [Design decisions and trade-offs](docs/03-design-decisions.md)
 5. [Runbook](docs/04-runbook.md)
 6. [Verification results](docs/05-verification.md)
+7. [Multi-cluster guidelines: sizing, mesh sharing, team model](docs/06-multi-cluster-guidelines.md)
 
 ## Versions
 

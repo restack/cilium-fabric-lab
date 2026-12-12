@@ -69,7 +69,8 @@ Limits to plan for: 255 clusters per mesh (511 with
 `clustermesh.maxConnectedClusters`, at the cost of identities), non-overlapping
 PodCIDRs and a shared CA. With many clusters, export only the namespaces that
 need it (`clustermesh.defaultGlobalNamespace: false`) and consider a partial
-mesh (region or tenant groups).
+mesh (region or tenant groups); see
+[06-multi-cluster-guidelines.md](06-multi-cluster-guidelines.md).
 
 Measured in [05-verification.md](05-verification.md): with `c0` paused and
 `c2`'s `clustermesh-apiserver` stopped, users were still served by both edge

@@ -214,7 +214,16 @@ leaving the private space). Move it to `overlays/all` to enable.
 
 ## Lab-only findings
 
-### 24. Nested Cilium needs the node cgroup - done
+### 24. Cluster sizing and mesh sharing - guidance
+Split clusters by what fails and upgrades together (environment, failure
+domain, criticality), keep management apart, run training as one large GPU
+cluster and inference across several clusters. In the mesh, share only the
+namespaces that talk across clusters (`clustermesh.defaultGlobalNamespace:
+false` plus per-namespace annotations) and keep metrics and logs on a
+per-cluster push model. Details: [06-multi-cluster-guidelines.md](06-multi-cluster-guidelines.md).
+The lab still shares every namespace (default) because only `demo` exists.
+
+### 25. Nested Cilium needs the node cgroup - done
 With nodes as containers, cilium-agent auto-mounted cgroup2 inside its own
 cgroup namespace and attached socket-LB to its own container cgroup. Pods then
 sent ClusterIP traffic untranslated out of the node. Fix (as on kind):
