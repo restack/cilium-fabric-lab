@@ -16,6 +16,9 @@ the evidence.
   - private: east-west (node and pod traffic)
 - No single point of failure between a server and the fabric: a ToR, an
   optic or a cable may fail without taking a server off the network
+- Scope: the frontend network. GPU clusters add a separate compute (RDMA)
+  fabric, which is out of scope here and covered by
+  [rdma-fabric-lab](https://github.com/ziwon/rdma-fabric-lab)
 
 ## Requirements
 

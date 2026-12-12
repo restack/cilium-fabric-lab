@@ -40,6 +40,34 @@ cluster per application.
 | Inference | The same deployment in two or more clusters (zones or regions), joined by the ClusterMesh or a global LB | Availability first: a cluster can fail or be upgraded while the other serves |
 | Batch across clusters | Dispatch jobs to whichever cluster has capacity (e.g. Kueue MultiKueue) | Recovers some of the utilization lost by splitting |
 
+### Training clusters and the compute fabric
+
+This fabric is the frontend network. GPU-to-GPU traffic of a training job
+runs on a separate compute fabric: rail-optimized RoCE or InfiniBand, one NIC
+per GPU, lossless or congestion-controlled. This repository does not model it;
+[rdma-fabric-lab](https://github.com/ziwon/rdma-fabric-lab) does. A training
+cluster spans both:
+
+| Network | Carries | Managed by |
+|---------|---------|------------|
+| Frontend (this fabric) | Node IPs, pods, storage access, ingress, control planes | Cilium (BGP, native routing) |
+| Compute (rails) | NCCL / RDMA between GPUs | Multus + NVIDIA Network Operator (RDMA device plugin, IPAM), not Cilium |
+
+- **One training cluster per compute fabric.** A job must not span two
+  fabrics, and the cluster boundary is where that is enforced. For example,
+  make `c2` the training cluster and keep inference in `c1`.
+- **Keep rail NICs out of Cilium.** `devices` lists only `eth0`, `prv+` and
+  `pub+`, so rail NICs get no Cilium program. Do not switch to device
+  auto-detection on GPU nodes.
+- **GPU nodes are private-only on the frontend** (no `edge: true`). Ingress
+  belongs on CPU edge nodes.
+- **Do not carry RDMA over this EVPN/VXLAN fabric.** A small deployment may
+  share switches between frontend and compute, but on separate ports and
+  traffic classes with plain L3 RoCE (PFC/ECN), not through VXLAN.
+- **Training namespaces stay local.** No `clustermesh.cilium.io/global`, a
+  cluster-local policy like the `training` example below, and egress denied
+  by default: model weights and datasets are what needs protecting.
+
 ### Scaling one cluster on this fabric
 
 The fabric design does not change with cluster size: one

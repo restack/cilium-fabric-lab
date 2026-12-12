@@ -26,6 +26,22 @@ Helmfile bootstrap, then Argo CD app-of-apps over `platform/stacks/*/overlays/*`
        data routes ECMP over both ToRs; a ToR or a cable can fail
 ```
 
+## Scope
+
+This is the **frontend fabric** of a GPU data center: Kubernetes, storage
+access, ingress and control-plane traffic on Ethernet. GPU-to-GPU traffic of
+training jobs runs on a separate compute fabric (rail-optimized RoCE or
+InfiniBand, one NIC per GPU) that this fabric does not carry and Cilium does
+not manage. [rdma-fabric-lab](https://github.com/ziwon/rdma-fabric-lab) covers
+that side: RDMA, subnet management, congestion control and rail networks for
+pods.
+
+To combine them, make one cluster per compute fabric the training cluster
+(for example `c2`): its GPU nodes keep their frontend uplinks here and also
+attach to the rails through Multus and the NVIDIA Network Operator. Inference
+stays in the other clusters, joined by the ClusterMesh. See
+[docs/06-multi-cluster-guidelines.md](docs/06-multi-cluster-guidelines.md#training-clusters-and-the-compute-fabric).
+
 ## Quick start
 
 Requirements: Docker, containerlab >= 0.78, just, helm 3, helmfile 1.x,
