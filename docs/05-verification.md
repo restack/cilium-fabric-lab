@@ -6,12 +6,14 @@ Host: Intel Core Ultra 9 285K, 128 GB, Ubuntu 24.04, kernel 7.0.0-44, Docker 29.
 containerlab 0.78. Reproduce with `just verify` (`--quick` skips the resilience
 and failover tests).
 
-## `just verify` - 63 passed, 0 failed
+## `just verify` - 79 passed, 0 failed
 
 | Area | Check | Result |
 |------|-------|--------|
 | Fabric | Underlay + EVPN sessions on 6 routers | all Established (spines 4/4, leaves 2/2) |
-| Fabric | Server sessions per VRF (dynamic neighbors) | 13/13 (workload racks on both VRFs, `c0` on border/private only) |
+| Fabric | Server sessions per VRF (dynamic neighbors) | private: every node; public: edge nodes only (leaf1 1, leaf2 2, leaf3 1) |
+| Edge nodes | `pub0` present exactly on edge nodes; public BGP sessions only from them | c1: c1-w1, c1-w2; c2: c2-w1, c2-w2 (2 racks each); control planes and `c0` private-only |
+| Edge nodes | Edge Gateway proxies and ETP=Local echo pods | only on edge nodes |
 | Clusters | Nodes Ready, `cilium status` | c0 1/1, c1 3/3, c2 3/3 |
 | Clusters | ClusterMesh | c1 <-> c2 connected; c0 has no `clustermesh-apiserver` |
 | Datapath | `cilium-dbg status` | `Device Mode: netkit`, `Routing: Network Native, Host BPF` (all clusters) |

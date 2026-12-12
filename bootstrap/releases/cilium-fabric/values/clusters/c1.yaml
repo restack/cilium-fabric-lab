@@ -107,7 +107,7 @@ resources:
             matchLabels:
               bgp.fabric.lab/vrf: private
 
-  # rack1: nodes peer with leaf1 (AS 65101) on both VRFs
+  # rack1: private-only nodes peer with leaf1 (AS 65101) on VRF private
   - apiVersion: cilium.io/v2
     kind: CiliumBGPClusterConfig
     metadata:
@@ -116,8 +116,30 @@ resources:
       nodeSelector:
         matchLabels:
           topology.kubernetes.io/zone: rack1
+        matchExpressions:
+          - {key: fabric.lab/edge, operator: DoesNotExist}
       bgpInstances:
         - name: c1-rack1
+          localASN: 64601
+          peers:
+            - name: leaf1-private
+              peerASN: 65101
+              peerAddress: 10.80.1.1
+              peerConfigRef:
+                name: private
+
+  # rack1: edge nodes peer with leaf1 (AS 65101) on both VRFs
+  - apiVersion: cilium.io/v2
+    kind: CiliumBGPClusterConfig
+    metadata:
+      name: rack1-edge
+    spec:
+      nodeSelector:
+        matchLabels:
+          topology.kubernetes.io/zone: rack1
+          fabric.lab/edge: "true"
+      bgpInstances:
+        - name: c1-rack1-edge
           localASN: 64601
           peers:
             - name: leaf1-public
@@ -131,17 +153,18 @@ resources:
               peerConfigRef:
                 name: private
 
-  # rack2: nodes peer with leaf2 (AS 65102) on both VRFs
+  # rack2: edge nodes peer with leaf2 (AS 65102) on both VRFs
   - apiVersion: cilium.io/v2
     kind: CiliumBGPClusterConfig
     metadata:
-      name: rack2
+      name: rack2-edge
     spec:
       nodeSelector:
         matchLabels:
           topology.kubernetes.io/zone: rack2
+          fabric.lab/edge: "true"
       bgpInstances:
-        - name: c1-rack2
+        - name: c1-rack2-edge
           localASN: 64601
           peers:
             - name: leaf2-public

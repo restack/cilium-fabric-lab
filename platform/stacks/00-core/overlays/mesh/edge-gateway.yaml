@@ -1,5 +1,6 @@
 # Public edge Gateway on workload clusters: public pool, advertised to VRF
-# public (users). The management cluster has no public NIC and no edge.
+# public (users). Its proxies run only on edge nodes - the only nodes with a
+# public NIC and a public BGP session - one per node, spread over racks.
 apps:
   - name: edge-gateway
     namespace: infra
@@ -13,6 +14,52 @@ apps:
         releaseName: edge-gateway
         values: |
           resources:
+            # Complete on its own: Gateway/GatewayClass merge rules are
+            # implementation-specific, so nothing is inherited from "fabric".
+            - apiVersion: gateway.envoyproxy.io/v1alpha1
+              kind: EnvoyProxy
+              metadata:
+                name: edge
+                namespace: infra
+              spec:
+                provider:
+                  type: Kubernetes
+                  kubernetes:
+                    envoyDeployment:
+                      replicas: 2
+                      pod:
+                        nodeSelector:
+                          fabric.lab/edge: "true"
+                        topologySpreadConstraints:
+                          - maxSkew: 1
+                            topologyKey: kubernetes.io/hostname
+                            whenUnsatisfiable: DoNotSchedule
+                            labelSelector:
+                              matchLabels:
+                                app.kubernetes.io/component: proxy
+                            matchLabelKeys:
+                              - gateway.envoyproxy.io/owning-gateway-name
+                          - maxSkew: 1
+                            topologyKey: topology.kubernetes.io/zone
+                            whenUnsatisfiable: ScheduleAnyway
+                            labelSelector:
+                              matchLabels:
+                                app.kubernetes.io/component: proxy
+                            matchLabelKeys:
+                              - gateway.envoyproxy.io/owning-gateway-name
+                      container:
+                        resources:
+                          requests:
+                            cpu: 50m
+                            memory: 64Mi
+                          limits:
+                            cpu: "1"
+                            memory: 512Mi
+                    envoyService:
+                      # Only edge nodes running a proxy advertise the Gateway IP;
+                      # the client source IP is preserved end to end.
+                      externalTrafficPolicy: Local
+
             - apiVersion: gateway.networking.k8s.io/v1
               kind: Gateway
               metadata:
@@ -25,6 +72,10 @@ apps:
                     bgp.fabric.lab/exposure: public
                   annotations:
                     lbipam.cilium.io/ips: "@@gatewayIPs.edge@@"
+                  parametersRef:
+                    group: gateway.envoyproxy.io
+                    kind: EnvoyProxy
+                    name: edge
                 listeners:
                   - name: http
                     protocol: HTTP

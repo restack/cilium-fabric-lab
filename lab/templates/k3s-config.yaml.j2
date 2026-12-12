@@ -5,6 +5,9 @@ node-ip: {{ n.private.address.split("/")[0] }}
 node-label:
   - topology.kubernetes.io/zone={{ n.rack }}
   - fabric.lab/leaf={{ n.leaf }}
+{% if n.edge %}
+  - fabric.lab/edge=true
+{% endif %}
 {% if n.role == "server" %}
 advertise-address: {{ n.private.address.split("/")[0] }}
 tls-san:

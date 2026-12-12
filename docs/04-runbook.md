@@ -94,7 +94,9 @@ just bootstrap sync-for c1 cilium
 
 ## Add a node or a rack
 
-1. Add the node (and, for a new rack, the leaf) to `lab/plan.yaml`.
+1. Add the node (and, for a new rack, the leaf) to `lab/plan.yaml`. Set
+   `edge: true` only if it should take public traffic (it then gets `pub0`,
+   a public BGP session and the `fabric.lab/edge` label).
 2. `just lab gen` - a new rack also gets a new `CiliumBGPClusterConfig`.
 3. Redeploy the lab (`just lab up`), then `just platform publish`.
 

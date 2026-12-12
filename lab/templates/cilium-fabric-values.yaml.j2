@@ -96,8 +96,9 @@ resources:
               bgp.fabric.lab/vrf: {{ vrf.name }}
 {% endfor %}
 {% for rack in c.racks %}
+{% if rack.hasCore %}
 
-  # {{ rack.name }}: nodes peer with {{ rack.leaf }} (AS {{ rack.leafASN }}){{ " on both VRFs" if rack.publicPeer else " on VRF private only" }}
+  # {{ rack.name }}: private-only nodes peer with {{ rack.leaf }} (AS {{ rack.leafASN }}) on VRF private
   - apiVersion: cilium.io/v2
     kind: CiliumBGPClusterConfig
     metadata:
@@ -106,20 +107,43 @@ resources:
       nodeSelector:
         matchLabels:
           topology.kubernetes.io/zone: {{ rack.name }}
+        matchExpressions:
+          - {key: fabric.lab/edge, operator: DoesNotExist}
       bgpInstances:
         - name: {{ c.name }}-{{ rack.name }}
           localASN: {{ c.asn }}
           peers:
-{% if rack.publicPeer %}
-            - name: {{ rack.leaf }}-public
-              peerASN: {{ rack.leafASN }}
-              peerAddress: {{ rack.publicPeer }}
-              peerConfigRef:
-                name: public
-{% endif %}
             - name: {{ rack.leaf }}-private
               peerASN: {{ rack.leafASN }}
               peerAddress: {{ rack.privatePeer }}
               peerConfigRef:
                 name: private
+{% endif %}
+{% if rack.hasEdge %}
+
+  # {{ rack.name }}: edge nodes peer with {{ rack.leaf }} (AS {{ rack.leafASN }}) on both VRFs
+  - apiVersion: cilium.io/v2
+    kind: CiliumBGPClusterConfig
+    metadata:
+      name: {{ rack.name }}-edge
+    spec:
+      nodeSelector:
+        matchLabels:
+          topology.kubernetes.io/zone: {{ rack.name }}
+          fabric.lab/edge: "true"
+      bgpInstances:
+        - name: {{ c.name }}-{{ rack.name }}-edge
+          localASN: {{ c.asn }}
+          peers:
+            - name: {{ rack.leaf }}-public
+              peerASN: {{ rack.leafASN }}
+              peerAddress: {{ rack.publicPeer }}
+              peerConfigRef:
+                name: public
+            - name: {{ rack.leaf }}-private
+              peerASN: {{ rack.leafASN }}
+              peerAddress: {{ rack.privatePeer }}
+              peerConfigRef:
+                name: private
+{% endif %}
 {% endfor %}

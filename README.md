@@ -21,8 +21,8 @@ c1-cp c1-w1 c1-w2 c2-w2 c2-cp c2-w1  client  ops c0-cp
  └─ c1 (AS 64601) ┘ └─ c2 (AS 64602) ┘ (internet) └ ops zone ┘
    workload clusters, ClusterMesh        c0 = management (Argo CD, metrics)
 
- node: pub0 -> VRF public   (LB IPs only)          = "bond0"
-       prv0 -> VRF private  (node IP, PodCIDRs)    = "bond1"
+ node: prv0 -> VRF private  (node IP, PodCIDRs)    every node
+       pub0 -> VRF public   (LB IPs only)          edge nodes only (c1-w1/w2, c2-w1/w2)
 ```
 
 ## Quick start

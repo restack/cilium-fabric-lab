@@ -20,7 +20,6 @@ wait_link() {
 wait_link eth1
 wait_link eth2
 wait_link eth11
-wait_link eth12
 wait_link eth21
 wait_link eth22
 
@@ -60,8 +59,6 @@ ip link set seg-public master public mtu 9000
 ip addr add 198.18.3.1/24 dev seg-public
 ip link set eth11 master seg-public
 ip link set eth11 up
-ip link set eth12 master seg-public
-ip link set eth12 up
 ip link set seg-public up
 
 # VRF private: table 1002, L3VNI 50002

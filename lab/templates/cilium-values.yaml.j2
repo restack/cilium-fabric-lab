@@ -19,13 +19,6 @@ ipam:
 
 loadBalancer:
   acceleration: {{ cilium.xdpAcceleration }}
-{% if not c.hasPublic %}
-
-# No north-south NIC on this cluster's nodes (management cluster).
-devices:
-  - eth0
-  - prv0
-{% endif %}
 
 encryption:
   enabled: {{ cilium.wireguard | lower }}

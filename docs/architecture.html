@@ -131,12 +131,12 @@
     { x: 650, w: 290, title: "border · edge + ops zone", sub: "AS 65104 · VTEP 10.255.0.14", pub: 695, prv: 836, slots: [653, 747, 841] },
   ];
   const nodes = [
-    { name: "c1-cp", leaf: 0, slot: 0, cl: "c1", role: "c1 · server", prv: "10.80.1.11", pub: "198.18.1.11" },
-    { name: "c1-w1", leaf: 0, slot: 1, cl: "c1", role: "c1 · agent",  prv: "10.80.1.12", pub: "198.18.1.12" },
-    { name: "c1-w2", leaf: 1, slot: 0, cl: "c1", role: "c1 · agent",  prv: "10.80.2.11", pub: "198.18.2.11" },
-    { name: "c2-w2", leaf: 1, slot: 1, cl: "c2", role: "c2 · agent",  prv: "10.80.2.12", pub: "198.18.2.12" },
-    { name: "c2-cp", leaf: 2, slot: 0, cl: "c2", role: "c2 · server", prv: "10.80.3.11", pub: "198.18.3.11" },
-    { name: "c2-w1", leaf: 2, slot: 1, cl: "c2", role: "c2 · agent",  prv: "10.80.3.12", pub: "198.18.3.12" },
+    { name: "c1-cp", leaf: 0, slot: 0, cl: "c1", role: "c1 · server", prv: "10.80.1.11" },
+    { name: "c1-w1", leaf: 0, slot: 1, cl: "c1", role: "c1 · edge",   prv: "10.80.1.12", pub: "198.18.1.12" },
+    { name: "c1-w2", leaf: 1, slot: 0, cl: "c1", role: "c1 · edge",   prv: "10.80.2.11", pub: "198.18.2.11" },
+    { name: "c2-w2", leaf: 1, slot: 1, cl: "c2", role: "c2 · edge",   prv: "10.80.2.12", pub: "198.18.2.12" },
+    { name: "c2-cp", leaf: 2, slot: 0, cl: "c2", role: "c2 · server", prv: "10.80.3.11" },
+    { name: "c2-w1", leaf: 2, slot: 1, cl: "c2", role: "c2 · edge",   prv: "10.80.3.12", pub: "198.18.3.12" },
     { name: "client", leaf: 3, slot: 0, cl: "host", role: "internet user", pub: "203.0.113.10" },
     { name: "ops",    leaf: 3, slot: 1, cl: "host", role: "operator",      prv: "10.89.0.10" },
     { name: "c0-cp",  leaf: 3, slot: 2, cl: "c0",   role: "c0 · mgmt",     prv: "10.89.0.11" },
@@ -193,11 +193,11 @@
 
   const lg = el("g", {}, base);
   el("line", { x1: 20, y1: 417, x2: 46, y2: 417, class: "lpub", "stroke-width": 3 }, lg);
-  txt(lg, 54, 421, "s", "pub0 → VRF public (L3VNI 50001): public LB IPs 198.19.0.0/16, internet 203.0.113.0/24", "start");
+  txt(lg, 54, 421, "s", "pub0 → VRF public (L3VNI 50001), edge nodes only: public LB IPs 198.19.0.0/16, internet 203.0.113.0/24", "start");
   el("line", { x1: 20, y1: 437, x2: 46, y2: 437, class: "lprv", "stroke-width": 3 }, lg);
   txt(lg, 54, 441, "s", "prv0 → VRF private (L3VNI 50002): node IPs, PodCIDRs 10.100.0.0/14, internal LB 10.90.0.0/16, ops zone 10.89.0.0/24", "start");
   [[20, "c1", "cluster c1 · workload · AS 64601"], [250, "c2", "cluster c2 · workload · AS 64602"],
-   [480, "c0", "cluster c0 · management · no pub0, not in mesh"], [800, "host", "non-K8s host"]].forEach(([x, cl, s]) => {
+   [480, "c0", "cluster c0 · management, not in mesh"], [760, "host", "non-K8s host"]].forEach(([x, cl, s]) => {
     el("rect", { x, y: 452, width: 26, height: 14, rx: 3, class: cl === "host" ? "box n-host" : `box n-${cl}` }, lg);
     txt(lg, x + 34, 463, "s", s, "start");
   });
@@ -217,10 +217,10 @@
   flow(g, up(byName.client, pubPort, B, "pub"), PUB);
   flow(g, arc(B.pub, L1.pub, 92), PUB);
   flow(g, arc(B.pub, L2.pub, 112), PUB);
-  flow(g, up(byName["c1-cp"], pubPort, L1, "pub"), PUB);
+  flow(g, up(byName["c1-w1"], pubPort, L1, "pub"), PUB);
   flow(g, up(byName["c1-w2"], pubPort, L2, "pub"), PUB);
   tag(g, 380, 110, "198.19.1.10 · L3VNI 50001 · ECMP", PUB);
-  tag(g, pubPort(byName["c1-cp"]), 292, "edge proxy", PUB);
+  tag(g, pubPort(byName["c1-w1"]), 292, "edge proxy", PUB);
   tag(g, pubPort(byName["c1-w2"]), 292, "edge proxy", PUB);
 
   g = mk("ew");
@@ -253,12 +253,12 @@
   tag(g, 470, 112, "ops → ops Gateways (c0: Argo CD, Grafana · c1 / c2: Hubble)", PRV);
 
   const caps = {
-    "": "Use the <b>Overlay</b> buttons to trace traffic. Every workload node peers with its rack leaf on both VRFs: " +
-        "<b>pub0 → public</b> (advertises LB IPs only) and <b>prv0 → private</b> (PodCIDR and internal LB IPs; the node IP lives here). " +
-        "The management cluster <b>c0</b> sits in the ops zone with <b>prv0 only</b>, so it has no path to or from the internet.",
+    "": "Use the <b>Overlay</b> buttons to trace traffic. Every node peers with its rack leaf on VRF private through <b>prv0</b> " +
+        "(PodCIDR, internal LB IPs; the node IP lives here). Only <b>edge</b> nodes - two per workload cluster, in different racks - also have " +
+        "<b>pub0</b> and a VRF public session that advertises public LB IPs. Control-plane nodes and the management cluster <b>c0</b> are private-only.",
     ns: "<b>North-south</b>: client → edge Gateway 198.19.1.10. The border's VRF public ECMPs over L3VNI 50001 (VXLAN) to the leaves " +
-        "whose nodes run an Envoy proxy → node pub0 → Cilium BPF load balancer → local Envoy. With externalTrafficPolicy=Local there is " +
-        "no SNAT and the client IP is kept. Proxy placement (c1-cp, c1-w2) is an example; replicas are forced onto different nodes and racks.",
+        "whose edge nodes run an Envoy proxy → node pub0 → Cilium BPF load balancer → local Envoy. With externalTrafficPolicy=Local there is " +
+        "no SNAT and the client IP is kept. Edge proxies are pinned to edge nodes (c1-w1, c1-w2), one per node, spread over racks.",
     ew: "<b>East-west (cross-cluster)</b>: pod on c1-w2 → pod on c2-cp. netkit → BPF host routing → the node's static 10.64.0.0/10 route → " +
         "leaf2 VRF private → EVPN type-5 (L3VNI 50002) → leaf3 → prv0. Native routing with no NAT and no Cilium tunnel; ClusterMesh keeps " +
         "identity-based policy across clusters. Neither c0 nor ClusterMesh is on this path.",
@@ -348,9 +348,9 @@
   });
   const common = (n, racks, leaves) => [
     ["Cilium 1.20", "kube-proxy replacement · netkit · BPF host routing", "native routing · Maglev · no Cilium tunnel"],
-    ["BGP to the fabric", `racks ${racks} → ${leaves} (one ClusterConfig per rack)`, "PodCIDR + internal LB → private · LB IPs → public"],
+    ["BGP to the fabric", `racks ${racks} → ${leaves} · per rack: edge + private-only configs`, "all nodes → private · edge nodes also → public (LB IPs)"],
     ["ClusterMesh API", "clustermesh-apiserver + KVStoreMesh (local cache)", `internal LB 10.90.${n}.10:2379`],
-    ["Envoy Gateway", `edge 198.19.${n}.10 → VRF public (users)`, `ops 10.90.${n}.20 → VRF private (operators)`],
+    ["Envoy Gateway", `edge 198.19.${n}.10 → VRF public, proxies on edge nodes`, `ops 10.90.${n}.20 → VRF private (operators)`],
     ["Workloads", "podinfo: global service across both clusters", "echo: LoadBalancer, externalTrafficPolicy=Local"],
     ["Observability", "Hubble · vmagent", "remote-write → c0 10.90.3.30"],
     ["Tetragon (opt-in)", "process / file / network events", "overlays/disabled → overlays/all to enable", true],

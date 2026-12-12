@@ -225,7 +225,26 @@ The lab now runs with `defaultGlobalNamespace: false`: only `demo` is shared,
 `training` is cluster-local and locked down by policy, because local
 namespaces are hidden from other clusters but still routable on this fabric.
 
-### 25. Nested Cilium needs the node cgroup - done
+### 25. Public NIC only on edge nodes - done
+Large operators keep most servers off the public network and terminate
+internet traffic on a small set of edge / load-balancer nodes. Here only nodes
+marked `edge: true` in the plan get `pub0`, a public BGP session and the label
+`fabric.lab/edge=true`:
+
+- per rack, two mutually exclusive `CiliumBGPClusterConfig`s: `<rack>`
+  (private-only nodes) and `<rack>-edge` (both VRFs), selected by the label
+- public Gateway proxies and `externalTrafficPolicy: Local` Services run on edge
+  nodes only (node selector, one proxy per node, spread over racks)
+- `gen.py` refuses a cluster with a public Gateway unless it has >= 2 edge
+  nodes in >= 2 racks - the lesson from finding #5 in the verification results
+- fewer NICs, cables and switch ports; control-plane nodes are never exposed
+
+Physically separate NIC groups per traffic class (bond0 / bond1 with LACP to a
+switch pair) remain common in enterprise IDCs for compliance; where that is
+not required, one NIC pair with VRF / VLAN sub-interfaces gives the same
+logical separation at half the hardware.
+
+### 26. Nested Cilium needs the node cgroup - done
 With nodes as containers, cilium-agent auto-mounted cgroup2 inside its own
 cgroup namespace and attached socket-LB to its own container cgroup. Pods then
 sent ClusterIP traffic untranslated out of the node. Fix (as on kind):

@@ -22,11 +22,12 @@ ipam:
     clusterPoolIPv4MaskSize: 24
 
 # eth0 = out-of-band management (default route, image pulls)
-# pub0 = north-south (VRF public), prv0 = east-west (VRF private, node IP)
+# prv0 = east-west (VRF private, node IP) on every node
+# pub0 = north-south (VRF public) on edge nodes only, hence the wildcard
 devices:
   - eth0
-  - pub0
   - prv0
+  - pub+
 
 bpf:
   masquerade: true

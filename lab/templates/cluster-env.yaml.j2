@@ -31,8 +31,10 @@ cluster:
     - name: {{ rack.name }}
       leaf: {{ rack.leaf }}
       leafASN: {{ rack.leafASN }}
-      publicPeer: {{ rack.publicPeer or "null" }}
+      publicPeer: {{ rack.publicPeer if rack.hasEdge else "null" }}
       privatePeer: {{ rack.privatePeer }}
+      edgeNodes: {{ rack.hasEdge | lower }}
+      privateOnlyNodes: {{ rack.hasCore | lower }}
 {% endfor %}
 
 argocd:

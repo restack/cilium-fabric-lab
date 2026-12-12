@@ -29,8 +29,8 @@ per-cluster Cilium values and the Argo CD cluster list from it.
 | Cluster | Role | Where | Runs | In ClusterMesh |
 |---------|------|-------|------|----------------|
 | `c0` | management | ops zone behind the border leaf, VRF private only (no `pub0`) | Argo CD hub, VictoriaMetrics, Grafana, ops Gateway | no |
-| `c1` | workload | rack1 + rack2 | edge + ops Gateways, applications | yes |
-| `c2` | workload | rack3 + rack2 | edge + ops Gateways, applications | yes |
+| `c1` | workload | rack1 + rack2; edge nodes `c1-w1`, `c1-w2` | edge + ops Gateways, applications | yes |
+| `c2` | workload | rack3 + rack2; edge nodes `c2-w1`, `c2-w2` | edge + ops Gateways, applications | yes |
 
 - **Management is hub-and-spoke**: the Argo CD on `c0` pushes to every cluster.
 - **ClusterMesh is a full mesh** between workload clusters: each cluster runs a
@@ -114,8 +114,14 @@ LB /32s) and nothing is sent back to servers.
   import routes) and keeps node-to-node reachability independent of Cilium.
 - `pub0` only routes the "internet" prefix. In a real IDC that is the default
   route; here the default stays on the management NIC so images can be pulled.
-- `c0-cp` has no `pub0`: Cilium's `devices` list omits it and the node peers
-  with the border leaf on VRF private only.
+- **Only edge nodes have `pub0`** (two per workload cluster, in different
+  racks). Control-plane nodes, other workers and `c0` are private-only, so the
+  public attack surface is a handful of nodes. Cilium's `devices` uses the
+  wildcard `pub+`, so one values file fits both kinds of node.
+- Edge nodes carry the label `fabric.lab/edge=true`; public Gateway proxies
+  and `externalTrafficPolicy: Local` Services are pinned to them. A public
+  Service with `externalTrafficPolicy: Cluster` may have backends anywhere:
+  traffic enters on an edge node and crosses VRF private to the backend.
 
 ## Cilium
 
@@ -143,7 +149,8 @@ BGP resources (`cilium-fabric` release):
 | `CiliumBGPAdvertisement private` | PodCIDR + internal LB IPs |
 | `CiliumBGPAdvertisement public` | Public LB IPs only |
 | `CiliumBGPPeerConfig public` / `private` | 3s/9s timers, graceful restart 15s, each bound to its advertisement |
-| `CiliumBGPClusterConfig <rack>` | Nodes of a rack peer with that rack's leaf on both VRFs |
+| `CiliumBGPClusterConfig <rack>` | Private-only nodes of the rack (`fabric.lab/edge` absent) peer on VRF private |
+| `CiliumBGPClusterConfig <rack>-edge` | Edge nodes of the rack peer on both VRFs |
 
 ## Traffic paths
 
@@ -153,8 +160,8 @@ North-south (`client` -> `198.19.1.10`, edge Gateway on c1):
 
 1. Border leaf, VRF public: `198.19.1.10/32` has ECMP next hops = VTEPs of
    leaves whose nodes run an edge Envoy pod (ETP=Local).
-2. VXLAN (L3VNI 50001) to that leaf, which ECMPs across its local nodes.
-3. Node `pub0` -> Cilium BPF service LB -> local Envoy pod (no SNAT, client IP kept).
+2. VXLAN (L3VNI 50001) to that leaf, which ECMPs across its local edge nodes.
+3. Edge node `pub0` -> Cilium BPF service LB -> local Envoy pod (no SNAT, client IP kept).
 4. Envoy -> podinfo backend: pod-to-pod over `prv0` (native routing, VRF private),
    possibly in the other cluster through the global service.
 5. Reply leaves via `pub0` (route to `203.0.113.0/24`).

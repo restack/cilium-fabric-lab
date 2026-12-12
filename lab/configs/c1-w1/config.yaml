@@ -4,4 +4,5 @@ node-ip: 10.80.1.12
 node-label:
   - topology.kubernetes.io/zone=rack1
   - fabric.lab/leaf=leaf1
+  - fabric.lab/edge=true
 server: https://10.80.1.11:6443

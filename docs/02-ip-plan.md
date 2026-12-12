@@ -48,13 +48,15 @@ Aggregates the design relies on:
 
 | Node | Cluster | Rack / leaf | `prv0` (node IP) | `pub0` | mgmt |
 |------|---------|-------------|------------------|--------|------|
-| c0-cp | c0 (server) | edge / border | 10.89.0.11 | - | 192.168.200.121 |
-| c1-cp | c1 (server) | rack1 / leaf1 | 10.80.1.11 | 198.18.1.11 | 192.168.200.101 |
-| c1-w1 | c1 | rack1 / leaf1 | 10.80.1.12 | 198.18.1.12 | 192.168.200.102 |
-| c1-w2 | c1 | rack2 / leaf2 | 10.80.2.11 | 198.18.2.11 | 192.168.200.103 |
-| c2-cp | c2 (server) | rack3 / leaf3 | 10.80.3.11 | 198.18.3.11 | 192.168.200.111 |
-| c2-w1 | c2 | rack3 / leaf3 | 10.80.3.12 | 198.18.3.12 | 192.168.200.112 |
-| c2-w2 | c2 | rack2 / leaf2 | 10.80.2.12 | 198.18.2.12 | 192.168.200.113 |
+| c0-cp | c0 (server) | border / border | 10.89.0.11 | - | 192.168.200.121 |
+| c1-cp | c1 (server) | rack1 / leaf1 | 10.80.1.11 | - | 192.168.200.101 |
+| c1-w1 | c1 (edge) | rack1 / leaf1 | 10.80.1.12 | 198.18.1.12 | 192.168.200.102 |
+| c1-w2 | c1 (edge) | rack2 / leaf2 | 10.80.2.11 | 198.18.2.11 | 192.168.200.103 |
+| c2-cp | c2 (server) | rack3 / leaf3 | 10.80.3.11 | - | 192.168.200.111 |
+| c2-w1 | c2 (edge) | rack3 / leaf3 | 10.80.3.12 | 198.18.3.12 | 192.168.200.112 |
+| c2-w2 | c2 (edge) | rack2 / leaf2 | 10.80.2.12 | 198.18.2.12 | 192.168.200.113 |
+
+Only edge nodes have `pub0` (two per workload cluster, in different racks).
 
 rack2 hosts nodes of both clusters, which exercises multi-tenant leaves
 (two client ASNs on the same dynamic-neighbor range).

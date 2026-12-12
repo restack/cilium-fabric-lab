@@ -20,11 +20,13 @@ cluster:
     ops: 10.90.3.20
   # One CiliumBGPClusterConfig per rack: nodes peer with their own leaf.
   racks:
-    - name: edge
+    - name: border
       leaf: border
       leafASN: 65104
       publicPeer: null
       privatePeer: 10.89.0.1
+      edgeNodes: false
+      privateOnlyNodes: true
 
 argocd:
   hub: true

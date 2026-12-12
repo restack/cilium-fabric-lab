@@ -57,17 +57,19 @@ resources:
             matchLabels:
               bgp.fabric.lab/vrf: private
 
-  # edge: nodes peer with border (AS 65104) on VRF private only
+  # border: private-only nodes peer with border (AS 65104) on VRF private
   - apiVersion: cilium.io/v2
     kind: CiliumBGPClusterConfig
     metadata:
-      name: edge
+      name: border
     spec:
       nodeSelector:
         matchLabels:
-          topology.kubernetes.io/zone: edge
+          topology.kubernetes.io/zone: border
+        matchExpressions:
+          - {key: fabric.lab/edge, operator: DoesNotExist}
       bgpInstances:
-        - name: c0-edge
+        - name: c0-border
           localASN: 64600
           peers:
             - name: border-private

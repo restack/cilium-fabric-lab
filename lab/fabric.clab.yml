@@ -128,9 +128,6 @@ topology:
       cmd: server
       env:
         K3S_TOKEN: ${FABRIC_K3S_TOKEN:=fabric-lab-insecure-token}
-        PUB_ADDR: 198.18.1.11/24
-        PUB_GW: 198.18.1.1
-        PUB_ROUTES: "203.0.113.0/24"
         PRV_ADDR: 10.80.1.11/24
         PRV_GW: 10.80.1.1
         PRV_ROUTES: "10.64.0.0/10"
@@ -194,9 +191,6 @@ topology:
       cmd: server
       env:
         K3S_TOKEN: ${FABRIC_K3S_TOKEN:=fabric-lab-insecure-token}
-        PUB_ADDR: 198.18.3.11/24
-        PUB_GW: 198.18.3.1
-        PUB_ROUTES: "203.0.113.0/24"
         PRV_ADDR: 10.80.3.11/24
         PRV_GW: 10.80.3.1
         PRV_ROUTES: "10.64.0.0/10"
@@ -303,11 +297,9 @@ topology:
       mtu: 9216
     - endpoints: ["c0-cp:prv0", "border:eth21"]
       mtu: 9000
-    - endpoints: ["c1-cp:pub0", "leaf1:eth11"]
-      mtu: 9000
     - endpoints: ["c1-cp:prv0", "leaf1:eth21"]
       mtu: 9000
-    - endpoints: ["c1-w1:pub0", "leaf1:eth12"]
+    - endpoints: ["c1-w1:pub0", "leaf1:eth11"]
       mtu: 9000
     - endpoints: ["c1-w1:prv0", "leaf1:eth22"]
       mtu: 9000
@@ -315,11 +307,9 @@ topology:
       mtu: 9000
     - endpoints: ["c1-w2:prv0", "leaf2:eth21"]
       mtu: 9000
-    - endpoints: ["c2-cp:pub0", "leaf3:eth11"]
-      mtu: 9000
     - endpoints: ["c2-cp:prv0", "leaf3:eth21"]
       mtu: 9000
-    - endpoints: ["c2-w1:pub0", "leaf3:eth12"]
+    - endpoints: ["c2-w1:pub0", "leaf3:eth11"]
       mtu: 9000
     - endpoints: ["c2-w1:prv0", "leaf3:eth22"]
       mtu: 9000

@@ -41,7 +41,7 @@ for s in p["fabric"]["spines"]:
 for l in p["fabric"]["leaves"]:
     servers = sum(1 for c in p["clusters"] for n in c["nodes"] if n["leaf"] == l["name"])
     public = sum(1 for c in p["clusters"] for n in c["nodes"]
-                 if n["leaf"] == l["name"] and n.get("publicNIC", True))
+                 if n["leaf"] == l["name"] and n.get("edge", False))
     print("router", l["name"], len(p["fabric"]["spines"]))
     print("leaf", l["name"], l["loopback"], public, servers)
 for c in p["clusters"]:
@@ -108,6 +108,34 @@ while read -r _ leaf _ public servers; do
     if [[ "${n}" == "${want}" ]]; then pass "${leaf}/${vrf}: ${n}/${want} nodes"; else fail "${leaf}/${vrf}: ${n}/${want} nodes"; fi
   done
 done < <(awk '$1=="leaf"' <<<"${PLAN}")
+
+# ---------------------------------------------------------------------------
+section "Edge nodes: only they have a public NIC and a public BGP session"
+for c in ${CLUSTERS}; do
+  edges=$(kc "${c}" get nodes -l fabric.lab/edge=true -o jsonpath='{.items[*].metadata.name}')
+  racks=$(kc "${c}" get nodes -l fabric.lab/edge=true -o jsonpath='{range .items[*]}{.metadata.labels.topology\.kubernetes\.io/zone}{"\n"}{end}' | sort -u | grep -c .)
+  for n in $(nodes_of "${c}"); do
+    has_pub=no
+    docker exec "clab-${LAB}-${n}" ip link show pub0 >/dev/null 2>&1 && has_pub=yes
+    is_edge=no
+    grep -qw "${n}" <<<"${edges}" && is_edge=yes
+    if [[ "${has_pub}" == "${is_edge}" ]]; then pass "${c}/${n}: edge=${is_edge}, pub0=${has_pub}"; else fail "${c}/${n}: edge=${is_edge} but pub0=${has_pub}"; fi
+  done
+  pub_peers=$(cilium --context "${LAB}-${c}" bgp peers 2>/dev/null \
+    | awk '$1 !~ /^[0-9]/ && $1!="Node" {node=$1} /198\.18\./ {print node}' | sort -u | tr '\n' ' ')
+  if [[ "$(tr ' ' '\n' <<<"${pub_peers}" | grep . | sort)" == "$(tr ' ' '\n' <<<"${edges}" | grep . | sort)" ]]; then
+    pass "${c}: public BGP sessions only from edge nodes [${pub_peers% }]"
+  else
+    fail "${c}: public sessions [${pub_peers% }] != edge nodes [${edges}]"
+  fi
+  if grep -qx "${c}" <<<"${MESH}"; then
+    if [[ $(wc -w <<<"${edges}") -ge 2 && "${racks}" -ge 2 ]]; then pass "${c}: $(wc -w <<<"${edges}") edge nodes in ${racks} racks"; else fail "${c}: edge nodes not spread (${edges} / ${racks} racks)"; fi
+    off=$(kc "${c}" -n envoy-gateway-system get pods -l gateway.envoyproxy.io/owning-gateway-name=edge -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' | grep -vxF -f <(tr ' ' '\n' <<<"${edges}") | grep -c .)
+    if [[ "${off}" == "0" ]]; then pass "${c}: edge Gateway proxies only on edge nodes"; else fail "${c}: ${off} edge proxies off edge nodes"; fi
+    off=$(kc "${c}" -n demo get pods -l app.kubernetes.io/name=echo -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' | grep -vxF -f <(tr ' ' '\n' <<<"${edges}") | grep -c .)
+    if [[ "${off}" == "0" ]]; then pass "${c}: ETP=Local echo pods only on edge nodes"; else fail "${c}: ${off} echo pods off edge nodes"; fi
+  fi
+done
 
 # ---------------------------------------------------------------------------
 section "Clusters"

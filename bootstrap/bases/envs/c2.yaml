@@ -28,11 +28,15 @@ cluster:
       leafASN: 65103
       publicPeer: 198.18.3.1
       privatePeer: 10.80.3.1
+      edgeNodes: true
+      privateOnlyNodes: true
     - name: rack2
       leaf: leaf2
       leafASN: 65102
       publicPeer: 198.18.2.1
       privatePeer: 10.80.2.1
+      edgeNodes: true
+      privateOnlyNodes: false
 
 argocd:
   hub: false

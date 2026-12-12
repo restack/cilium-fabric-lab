@@ -1,6 +1,7 @@
 # North-south probe: public LoadBalancer with externalTrafficPolicy=Local.
 # Only nodes running an echo pod advertise the LB IP, and the client source
-# IP is preserved (GET /clientip).
+# IP is preserved (GET /clientip). With ETP=Local the pods must sit on edge
+# nodes: other nodes have no public NIC and no public BGP session.
 apps:
   - name: demo-echo
     namespace: demo
@@ -34,6 +35,8 @@ apps:
                       app.kubernetes.io/name: echo
                       app.kubernetes.io/part-of: fabric-demo
                   spec:
+                    nodeSelector:
+                      fabric.lab/edge: "true"
                     topologySpreadConstraints:
                       - maxSkew: 1
                         topologyKey: kubernetes.io/hostname

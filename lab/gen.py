@@ -122,8 +122,10 @@ def build_model(plan: dict[str, Any]) -> dict[str, Any]:
             leaf = leaf_by_name[node["leaf"]]
             leaf["serverFacing"] = True
             node["rack"] = leaf["rack"]
-            # publicNIC: false -> the node has no north-south NIC at all (pub0)
-            if node.get("publicNIC", True):
+            # Only edge nodes get a north-south NIC (pub0); everything else is
+            # private-only, which keeps the public attack surface to a few nodes.
+            node["edge"] = bool(node.get("edge", False))
+            if node["edge"]:
                 node["public"] = attach(node["leaf"], "public", node["name"], "pub0", node["host"])
                 leaf["segments"]["public"]["bgp"] = True
             else:
@@ -136,16 +138,23 @@ def build_model(plan: dict[str, Any]) -> dict[str, Any]:
                     "name": leaf["rack"],
                     "leaf": leaf["name"],
                     "leafASN": leaf["asn"],
-                    "publicPeer": leaf["segments"]["public"]["address"] if node["public"] else None,
+                    "publicPeer": leaf["segments"]["public"]["address"],
                     "privatePeer": leaf["segments"]["private"]["address"],
+                    "hasEdge": False,
+                    "hasCore": False,
                 },
             )
-            if bool(rack["publicPeer"]) != bool(node["public"]):
-                raise PlanError(f"{node['name']}: nodes of one cluster in one rack must agree on publicNIC")
+            rack["hasEdge" if node["edge"] else "hasCore"] = True
             k8s_nodes.append(node)
-        cluster["hasPublic"] = any(n["public"] for n in cluster["nodes"])
+        edge_nodes = [n for n in cluster["nodes"] if n["edge"]]
+        cluster["hasPublic"] = bool(edge_nodes)
         if cluster["hasPublic"] and "public" not in cluster["lbPools"]:
-            raise PlanError(f"{cluster['name']}: nodes with pub0 need lbPools.public")
+            raise PlanError(f"{cluster['name']}: edge nodes need lbPools.public")
+        if "edge" in cluster.get("gatewayIPs", {}):
+            # One edge node, or edge nodes in one rack, turn a node or rack
+            # failure into a full north-south outage.
+            if len(edge_nodes) < 2 or len({n["rack"] for n in edge_nodes}) < 2:
+                raise PlanError(f"{cluster['name']}: a public Gateway needs >= 2 edge nodes in >= 2 racks")
         server = servers[0]
         cluster["apiServerHost"] = server["private"]["address"].split("/")[0]
         cluster["apiServerMgmt"] = server["mgmt"]

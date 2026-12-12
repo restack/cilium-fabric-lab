@@ -19,6 +19,9 @@
   - `public`  -> public pool, advertised to VRF public (users)
   - `internal`-> internal pool, advertised to VRF private (operators, mesh)
 - Admin UIs (Argo CD, Grafana, Hubble) attach to the `ops` Gateway only.
+- Only edge nodes (`edge: true`, label `fabric.lab/edge=true`) have `pub0`.
+  Public Services with `externalTrafficPolicy: Local` and public Gateway
+  proxies must be pinned to them, or nothing advertises the LB IP.
 - ClusterMesh shares nothing by default. Mark a namespace global only in
   `platform/stacks/05-workloads/overlays/mesh/namespaces.yaml`, for both the
   caller and the backend. Local namespaces still need a cluster-local policy
