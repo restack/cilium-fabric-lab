@@ -1,11 +1,41 @@
 # Runbook
 
+[Docs](README.md) · [Build](#bring-up) · [Change Cilium](#day-2-change-cilium) · [Recover](#after-an-interrupted-verification) · [Troubleshoot](#troubleshooting)
+
+## Inspect a running lab
+
+Run these commands from the repository root. If the lab already exists
+but this checkout has no `.kube/config`, use `just lab kubeconfig` to
+collect its contexts. Keep the resulting admin credentials out of Git.
+
+```bash
+export KUBECONFIG="$PWD/.kube/config"
+kubectl config get-contexts -o name
+just platform apps
+just bootstrap bgp c1
+just bootstrap mesh c1
+just bootstrap mesh c2
+just lab vtysh border1 "show ip route vrf public 198.19.1.10"
+just lab curl 198.19.1.10 podinfo.fabric.lab
+```
+
+Expect `fabric-c0`, `fabric-c1` and `fabric-c2`. In the default topology
+`c1` has ten established node peers across three nodes. Both mesh members
+should report three connected agents and one connected KVStoreMesh replica.
+The public route should be installed through the [rack 1 and 2 VTEPs](02-ip-plan.md#racks-and-tors).
+The HTTP response should name a workload cluster.
+
+For an intentional disruption, choose a [verification mode](05-verification.md#running-the-checks).
+For a fresh deployment, check the [host requirements](../README.md#quick-start) first.
+
 ## Bring-up
 
 Run from the repository root. **Both `just up` and `just lab up` destroy and
 recreate an existing lab.** The [lab recipe](../lab/Justfile) passes
 `--reconfigure` to containerlab. Save any state you need outside the lab first.
 Use [day-2 changes](#day-2-change-cilium) for a running cluster.
+Review the working tree before `just up` because it includes the publish
+step described below.
 
 ```bash
 just lab check                        # run just lab gen first if the plan changed
@@ -43,17 +73,19 @@ Cilium is owned by Argo CD after step 6. Helmfile is for day 0 and break-glass.
 3. Run `just platform publish`. Watch `just platform apps` for the affected
    Applications. Shared values also affect `cilium-c0`.
 
-Canary upgrade: pin a version on one cluster first.
+For a canary, edit the existing `c2` entry in the plan. Keep its other
+fields. The example shows only the optional version override.
 
 ```yaml
 # lab/plan.yaml
 clusters:
   - name: c2
     versions:
-      cilium: 1.20.6   # c2 first; drop the override once c1 follows
+      cilium: 1.20.6   # Example only. Confirm chart availability before use.
 ```
 
-ClusterMesh tolerates one minor version of skew between clusters.
+Check version compatibility across the mesh before the rollout.
+Remove the canary override once the shared version pin catches up.
 
 ## Day-2: change BGP
 
@@ -85,7 +117,7 @@ give them a cluster-local `CiliumNetworkPolicy` (see `training`).
 
 Deployments, drift repair and central monitoring pause. Check both workload
 Gateways and `just bootstrap mesh c1` independently. The
-[hub pause test](05-verification.md#resilience-management-cluster-and-clustermesh-api-down)
+[hub pause test](05-verification.md#clustermesh-and-hub-availability)
 left both workload clusters running.
 
 For a temporary outage, restore `c0` and check `just platform apps`. If the hub
@@ -231,7 +263,9 @@ identify the affected hosts and ports. Check the following before retrying.
   left paused. Confirm all `c2` nodes are Ready, the temporary
   `mesh-outage-*` pod in `c1/demo` is gone and both mesh directions recovered.
   Restore any temporary TTL override through Git.
-- Restore only the ToR ports disabled by the run. Check BGP on both ToRs.
+- Restore only the ToR ports disabled by the run. For an all-port fault,
+  [restore the spines and verify the return routes](#take-a-tor-out-of-service)
+  before enabling server ports. Check BGP on both ToRs.
   For `--upstream`, use the `target` and `ports` in the run's `before.json`.
   Confirm that the private route to `ops` and the public route to `client`
   are installed again.
@@ -276,4 +310,6 @@ kubectl --context fabric-c1 -n kube-system logs ds/tetragon -c export-stdout -f
 | Cross-cluster traffic fails | `just bootstrap mesh c1`; is the remote PodCIDR in `show ip route vrf private`? |
 | Packet path | `just lab netshoot <node>` then `tcpdump -ni any`; pod traffic exits `prv0`/`prv1`, LB traffic enters `pub0`/`pub1` (5-tuple hash) |
 | Traffic only on one uplink | `ip route show 10.64.0.0/10` on the node: both next hops present, neither `dead`/`linkdown`? |
+| Traffic drops as a ToR returns | Inspect `tor-recovery.jsonl` and compare `up` with `servers_up` in [the reports](05-verification.md#reading-failover-measurements). Check both VRFs before reopening server ports. |
+| Global Service times out after a remote cluster freeze | Compare `disconnect_s` and `services_removed_s` in [`outage.json`](05-verification.md#remote-cluster-outage). Check remote pod reachability separately. |
 | Gateway 503/timeout | `kubectl --context fabric-c1 -n envoy-gateway-system get pods` and check backend reachability pod-to-pod |

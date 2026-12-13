@@ -1,8 +1,11 @@
 # Design Decisions
 
-How the goals in [00-design-goals.md](00-design-goals.md) are met. Each item
-says what was chosen, why, and whether it is implemented in this repo
-(**done**), measured in the lab (**measured**), or a documented option (**option**).
+[Docs](README.md) · [Fabric](#fabric-and-bgp) · [Cilium](#cilium-datapath) · [Gateway API](#gateway-api) · [Multi-cluster](#multi-cluster) · [Operations](#operations) · [Dual ToR](#fabric-redundancy)
+
+Each decision links a [design goal](00-design-goals.md) to a configuration
+choice. **Done** means the lab uses it. **Measured** refers to a recorded
+experiment. **Option** and **guidance** describe choices beyond the default
+deployment. See [Verification](05-verification.md) for the measurement windows.
 
 ## Fabric and BGP
 
@@ -14,22 +17,27 @@ their own. The split is enforced in three independent places:
   L3VNI. There is no route leaking between them.
 - **Cilium:** two `CiliumBGPPeerConfig`s, each bound to its own
   `CiliumBGPAdvertisement` by label. The public peer only gets public LB IPs;
-  the private peer gets PodCIDRs and internal LB IPs.
-- **Leaf ingress filter:** the leaf accepts only PodCIDR `/24`s, LB `/32`s and
-  node IP `/32`s of its own rack, with a max-prefix limit. A misconfigured node
-  cannot hijack fabric routes. Nothing is advertised back to the nodes.
+  the private peer gets node IPs, PodCIDRs and internal LB IPs.
+- **Leaf filters** constrain prefix lengths, address ranges and route counts.
+  The node IP filter is rack-specific. Pod and LB filters cover shared
+  ranges, so they cannot establish which server owns a particular prefix.
+  The leaf advertises no routes back to servers.
 
 `verify.sh` checks that VRF public carries no `10/8` prefix and VRF private no
 public LB prefix, and that the external client cannot reach pod IPs or the ops
 Gateway.
 
-### 2. BGP v2 API, one ClusterConfig per rack, dynamic neighbors - done
-The legacy `CiliumBGPPeeringPolicy` is not used; everything is `cilium.io/v2`.
-Nodes select their rack's config by `topology.kubernetes.io/zone` (one peer
-per ToR), and leaves accept sessions from anywhere in the rack segment
-(`bgp listen range`). The
-number of BGP objects grows with racks, not nodes, and adding a node needs no
-switch change - the "same operating model at scale" requirement.
+### 2. BGP v2 selectors by rack and node role - done
+
+The generator groups nodes by rack and `fabric.lab/edge` in each cluster.
+For example, the [c1 resources](../bootstrap/releases/cilium-fabric/values/clusters/c1.yaml)
+include `rack1` for the private-only control plane, `rack1-edge` for its
+edge worker and `rack2-edge` for the other worker. A private-only node has
+two peers. An edge node has four.
+
+FRR accepts dynamic neighbors within the rack's link segments. Adding a
+server to an existing group requires no new neighbor stanza. The lab still
+needs [new links and a rebuild](04-runbook.md#add-a-node-or-a-rack).
 
 ### 3. L3-only racks, nothing stretched - done
 Each ToR's rack segment is its own L2 domain; the two ToRs of a rack use the
@@ -65,20 +73,10 @@ failure on a shared segment caused 23 and 28 timeouts in two runs of 200
 Gateway requests each. The last timed-out requests started 21.1–21.9 s
 after the fault, within the 9 s hold plus 15 s restart window.
 
-The [earlier runs](05-verification.md#failover-cable-and-tor) below used
-a probe that waited 200 ms after each request and ignored HTTP status.
-
-| Failure | GR | Failed new connections | Last observed failure |
-|---------|----|------------------------|-------------------|
-| Single-homed node loses its public uplink (before #27) | 15 s (default) | 18-31% | ~22 s (hold 9 s + restart 15 s) |
-| Same | off | 5-8% | ~8 s (hold time) |
-| Dual-homed node loses a public cable on a shared segment | 15 s | 12-13% | 21-23 s |
-| All server and spine ports on one ToR go down | 15 s | 0-1 of ~145 | <= 0.1 s |
-
-The peer config change recorded 1 failed request with GR and 4 without.
 The lab keeps `cilium.bgpGracefulRestartSeconds` at 15 s to cover agent
-restarts. When the only cable on a segment failed, the bridge itself went
-down and the probe recorded no failures.
+restarts. Earlier [single-homed and GR-off measurements](05-verification.md#failover-cable-and-tor)
+used a different probe that slowed during timeouts. Use those figures
+only as historical context.
 
 ### 7. Weighted ECMP - option
 ECMP is per next hop: a leaf with one node gets the same share as a leaf with
@@ -151,6 +149,12 @@ Cilium's L7 proxy (`cilium-envoy`) stays enabled for L7 policy and Hubble L7.
 so the mesh control plane is reachable only over VRF private. KVStoreMesh
 caches remote state locally so agents do not each hold remote etcd sessions.
 
+The plan leaves `clustermesh.cacheTTL` at `0s`. Cached services can still
+point to unreachable pods after a disconnect. In the [outage experiment](05-verification.md#remote-cluster-outage),
+a 30 s TTL started at disconnect detection, 106 s into the freeze. A
+shorter retention time can also evict reachable backends during a mesh API
+outage. Choose a value only after testing both failure modes.
+
 ### 16. Declarative mesh with a shared CA, deterministic certificates - done
 `clustermesh.config.clusters` is rendered from the plan (no `cilium clustermesh
 connect`). Certificates use `tls.auto.method: cronJob` and reuse a pre-seeded
@@ -186,14 +190,15 @@ Helmfile rendered with Helm 3.19 and Argo CD 3.6 renders with Helm 4.3.3
 (identical inputs give a different `cilium-configmap-checksum`). Bootstrap
 with the same Helm major as Argo CD to make the handover a no-op.
 
-### 19. Air-gapped GitOps - done (lab) / option (registry)
+### 19. In-fabric Git - done
 Argo CD pulls from an in-fabric Git server. A real air-gapped IDC also needs a
 registry mirror for images and Helm/OCI charts (Harbor proxy cache).
 
 ### 20. Single source of truth for the network - done
-`lab/plan.yaml` renders switch configs, node configs, Cilium values, BGP
-resources and Argo CD cluster facts. A prefix, ASN or rack change cannot drift
-between the network team's config and the cluster's BGP config.
+[`lab/plan.yaml`](../lab/plan.yaml) feeds the generator for switches, hosts,
+Cilium, BGP resources and Argo CD inventory. [Plan validation](02-ip-plan.md#validating-changes)
+checks allocations and filter coverage. `just lab check` detects stale
+files in the checkout. Live rollout is a separate [publish step](04-runbook.md#day-2-change-cilium).
 
 ### 21. Observability across the fabric - done
 vmagent in every cluster remote-writes to VictoriaMetrics on the management
@@ -287,6 +292,10 @@ no bond, no MLAG and no peer link between the ToRs.
   bridge fails, the ToR notices when the hold time expires and then
   keeps the routes for the graceful-restart time (#6). Cilium has no BFD.
   Flows that use the broken cable can fail during that window.
+- **Restoration order matters.** In the [staged recovery run](05-verification.md#cable-and-tor-port-loss)
+  BGP and EVPN had already connected while return routes were still absent.
+  The verifier now waits for both VRFs to have an installed return path
+  before enabling server ports.
 - **Cost:** two ToR ports per server and VRF instead of one bond, and every
   rack needs two ToRs (the border rack included). In return the ToRs can be
   simpler fixed-config L3 switches.

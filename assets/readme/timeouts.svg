@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-labelledby="title desc">
+  <title id="title">New Gateway requests during three link failures</title>
+  <desc id="desc">Each orange tick marks the start of one request that timed out. Of 150 requests, one timed out when all ports were down. With one cable down, 28 of 200 timed out, the last at 21.9 seconds. With only the spine links down, 54 of 150 timed out through the last second.</desc>
+  <style>
+    text { font: 24px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #f3f6fb; }
+    .axis text, .count { font: 21px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #a7b8ca; }
+    .ticks { fill: none; stroke: #ff9874; stroke-width: 3; }
+  </style>
+  <rect width="1200" height="320" rx="10" fill="#0c1119"/>
+  <text x="44" y="52" style="font-weight:650">Gateway timeouts during the fault</text>
+  <path d="M782 33v21" class="ticks"/>
+  <text x="797" y="51" style="font-size:21px">One tick per timed-out request</text>
+  <g transform="translate(240 0)">
+    <path d="M0 80V252M200 80V252M400 80V252M600 80V252M800 80V252" stroke="#425263" stroke-dasharray="3 4"/>
+    <g class="axis" text-anchor="middle">
+      <text y="288">0 s</text><text x="200" y="288">10 s</text>
+      <text x="400" y="288">20 s</text><text x="600" y="288">30 s</text>
+      <text x="800" y="288">40 s</text>
+    </g>
+    <!-- Each x position is 20 times the request start offset in seconds. -->
+    <!-- 20261213T142055Z-iz1ruK/tor-north.json -->
+    <g transform="translate(0 104)">
+      <text x="-196" y="8">All ToR ports</text>
+      <rect y="-10" width="600" height="20" rx="2" fill="#25424c"/>
+      <path class="ticks" d="M2.28 -16v32"/>
+      <text class="count" text-anchor="end" x="916" y="8">1/150</text>
+    </g>
+    <!-- 20261213T142055Z-iz1ruK/cable.json -->
+    <g transform="translate(0 166)">
+      <text x="-196" y="8">One cable</text>
+      <rect y="-10" width="800" height="20" rx="2" fill="#25424c"/>
+      <path class="ticks" d="M2.18 -16v32 M10.18 -16v32 M18.18 -16v32 M22.19 -16v32 M70.19 -16v32 M114.19 -16v32
+        M122.18 -16v32 M126.19 -16v32 M130.19 -16v32 M138.18 -16v32 M162.19 -16v32 M194.18 -16v32
+        M198.18 -16v32 M202.18 -16v32 M214.18 -16v32 M226.18 -16v32 M250.18 -16v32 M294.18 -16v32
+        M358.19 -16v32 M366.19 -16v32 M374.19 -16v32 M398.19 -16v32 M402.18 -16v32 M410.18 -16v32
+        M422.18 -16v32 M426.19 -16v32 M434.18 -16v32 M438.19 -16v32"/>
+      <text class="count" text-anchor="end" x="916" y="8">28/200</text>
+    </g>
+    <!-- 20261213T134507Z-Z28qed/upstream-north.json -->
+    <g transform="translate(0 228)">
+      <text x="-196" y="8">Spine links only</text>
+      <rect y="-10" width="600" height="20" rx="2" fill="#25424c"/>
+      <path class="ticks" d="M22.02 -16v32 M46.02 -16v32 M54.03 -16v32 M62.03 -16v32 M74.02 -16v32 M82.02 -16v32
+        M86.03 -16v32 M94.02 -16v32 M98.02 -16v32 M106.02 -16v32 M134.02 -16v32 M154.03 -16v32
+        M158.02 -16v32 M170.02 -16v32 M178.02 -16v32 M182.02 -16v32 M194.02 -16v32 M198.02 -16v32
+        M202.02 -16v32 M214.02 -16v32 M242.02 -16v32 M246.03 -16v32 M250.03 -16v32 M254.02 -16v32
+        M266.02 -16v32 M282.03 -16v32 M290.03 -16v32 M310.02 -16v32 M314.02 -16v32 M318.03 -16v32
+        M322.02 -16v32 M326.03 -16v32 M330.03 -16v32 M346.02 -16v32 M354.02 -16v32 M378.02 -16v32
+        M386.02 -16v32 M394.02 -16v32 M402.03 -16v32 M410.03 -16v32 M422.02 -16v32 M426.02 -16v32
+        M430.02 -16v32 M438.03 -16v32 M462.02 -16v32 M470.02 -16v32 M498.02 -16v32 M518.03 -16v32
+        M534.02 -16v32 M538.03 -16v32 M562.03 -16v32 M570.02 -16v32 M582.03 -16v32 M590.02 -16v32"/>
+      <text class="count" text-anchor="end" x="916" y="8">54/150</text>
+    </g>
+  </g>
+</svg>

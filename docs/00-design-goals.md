@@ -1,86 +1,79 @@
-# Design Goals and Constraints
+# Design goals and constraints
 
-What this platform has to do, under which constraints, and the pitfalls the
-design must guard against. [03-design-decisions.md](03-design-decisions.md)
-explains how each one is met; [05-verification.md](05-verification.md) shows
-the evidence.
+[Docs](README.md) · [Architecture](01-architecture.md) · [Design decisions](03-design-decisions.md) · [Measurements](05-verification.md)
+
+The lab explores how to connect Kubernetes clusters to a GPU data center's
+frontend network when the operator owns the servers, switches and load
+balancers. It emulates the network on one host. The target deployment and
+the measured environment differ in scale, hardware and failure domains.
 
 ## Target environment
 
-- Bare-metal IDC, potentially air-gapped; no managed cloud primitives
-  (no VPC CNI, no cloud load balancer)
-- Several multi-tenant Kubernetes clusters, sized for hundreds of nodes each
-- EVPN/VXLAN leaf-spine fabric with BGP ECMP
-- Two data-plane NIC groups per server:
-  - public: north-south (users, LB IPs)
-  - private: east-west (node and pod traffic)
-- No single point of failure between a server and the fabric: a ToR, an
-  optic or a cable may fail without taking a server off the network
-- Scope: the frontend network. GPU clusters add a separate compute (RDMA)
-  fabric, which is out of scope here and covered by
-  [rdma-fabric-lab](https://github.com/ziwon/rdma-fabric-lab)
+- Several Kubernetes clusters with independent upgrade schedules and their
+  own pod and Service address ranges.
+- An EVPN/VXLAN leaf-spine fabric with separate public and private VRFs.
+  Every server has two private uplinks. Edge servers also have two public
+  uplinks for ingress.
+- No dependency on cloud load balancers or a managed VPC. A restricted
+  site would also need local sources for charts and container images.
+- A separate [compute fabric](06-multi-cluster-guidelines.md#training-clusters-and-the-compute-fabric)
+  for GPU-to-GPU traffic. The frontend carries Kubernetes APIs, application
+  traffic and access to services such as storage.
 
 ## Requirements
 
-| # | Requirement | Approach |
-|---|-------------|----------|
-| 1 | Performance at tens to hundreds of Gbps | eBPF datapath, kube-proxy replacement, native routing, netkit, XDP where NICs allow |
-| 2 | Automatic bypass of failed nodes, links and ToRs | Nodes advertise their own routes over BGP to two ToRs; a dead node's, cable's or ToR's routes are withdrawn and ECMP uses the rest |
-| 3 | Isolation of external traffic from pod traffic | Separate VRFs per traffic class, per-VRF advertisements, leaf prefix filters |
-| 4 | Same operating model as clusters and racks are added | Plan-driven config, one BGP object per rack, ClusterMesh with unique cluster IDs |
-| 5 | Frequent, low-effort Cilium changes and upgrades | Cilium as a Kubernetes add-on: Helmfile day 0, Argo CD day 2 |
-| 6 | North-south L7 routing | Gateway API |
-
-## Baseline choices
-
-| Area | Choice |
-|------|--------|
-| Service LB | `kubeProxyReplacement: true`; no MetalLB, no L2 announcements |
-| LB IP reachability | Nodes advertise LB IPs to both ToRs of their rack over BGP; the fabric ECMPs |
-| External traffic | `externalTrafficPolicy: Local` where possible: no extra hop, no SNAT, client IP kept |
-| Pod routing | Native routing, no Cilium tunnel, `autoDirectNodeRoutes: false`, PodCIDRs over BGP |
-| Pod devices | netkit |
-| Multi-cluster | ClusterMesh (full mesh) between workload clusters, mTLS on the control plane |
-| Management | Dedicated management cluster for Argo CD and metrics, outside the mesh and the public network |
-| Observability | Hubble, metrics + dashboards for Cilium, BGP and Envoy |
-| Later | IPv6 dual-stack, runtime security (Tetragon, opt-in) |
-
-## Pitfalls the design must handle
-
-1. Cilium's BGP control plane advertises only. Nodes still need a route to
-   remote PodCIDRs from somewhere else.
-2. Failover has to be measured end to end: hold timers, graceful restart and
-   route withdrawal all add to the user-visible outage.
-3. Traffic separation is not proven by interface naming. Check routing tables,
-   `ip route get`, source IPs and per-interface counters.
-4. XDP depends on NIC drivers; not every packet takes the XDP path.
-5. netkit and BPF host routing bypass `cilium_host`, which changes where to
-   capture packets while debugging.
-6. MTU must fit the VXLAN overhead of the fabric even when Cilium runs native.
-7. Full eBPF maps (`bpf_map_pressure`) cause drops.
-8. LB IP advertisement follows endpoint readiness; verify it per version.
-9. ClusterMesh mTLS covers the control plane only; pod data needs WireGuard or IPsec.
-10. The fabric still runs VXLAN even when Cilium does not.
-
-## Open questions this repository answers
-
-- Configuration for every layer: switch config, node config, Helm values, BGP
-  resources, IP plan - all rendered from one file
-- How nodes reach remote PodCIDRs without Cilium importing routes
-- How the public/private split is enforced beyond routing conventions
-- How leaves protect themselves from a misbehaving node's advertisements
-- How Cilium is installed, changed and upgraded without node provisioning tools
-- How ClusterMesh certificates are managed declaratively
-- What a node, cable or ToR failure actually costs
-- How a server is dual-homed to two ToRs without MLAG or LACP
+| Goal | Design | What the lab can establish |
+|---|---|---|
+| Keep traffic moving after a link fails | BGP to both ToRs and static host ECMP | [New connections during link loss and recovery](05-verification.md#cable-and-tor-port-loss). An isolated ToR with live server links can still attract traffic. |
+| Separate users from internal services | VRFs, advertisement selectors and prefix filters | [Which routes and destinations each client can reach](01-architecture.md#traffic-paths) |
+| Expose applications over HTTP | Envoy Gateway and Cilium LB IPAM | The public Gateway serves requests. The echo Service preserves the client IP. |
+| Limit the impact of management outages | Run Argo CD and metrics on a separate cluster | [Service availability during a hub pause](05-verification.md#clustermesh-and-hub-availability) |
+| Keep changes consistent across racks and clusters | Generate configs from one plan and hand off from Helmfile to Argo CD | [Plan checks](02-ip-plan.md#validating-changes) and [GitOps adoption](01-architecture.md#gitops) |
+| Support high throughput | Native routing, netkit, BPF host routing and optional XDP | Datapath selection only. NIC throughput and hardware offload require physical tests. |
 
 ## How the lab models a bare-metal IDC
 
-| Real IDC | This lab |
-|----------|----------|
-| EVPN/VXLAN leaf-spine switches | FRR 10.7 in containerlab: eBGP unnumbered underlay, EVPN type-5 (`lab/`) |
-| Public / private NIC groups | `pub0`+`pub1` / `prv0`+`prv1` (one per ToR), each pair in its own VRF (`public` / `private`) with its own L3VNI |
-| Racks | 3 racks + a border rack, two ToR leaves each; one rack hosts nodes of both clusters |
-| Hundreds of nodes | 2 clusters x 3 K3s nodes (containers) |
-| Internet / operators | `client` host behind the border (VRF public), `ops` host (VRF private) |
-| Air-gapped Git | soft-serve on the management network |
+| Component | Default lab |
+|---|---|
+| Switches | Two FRR spines, six workload leaves and two border leaves in containerlab |
+| Servers | Three K3s nodes in each of `c1` and `c2`, one in `c0`. Rack 2 contains nodes from both workload clusters. |
+| External and operator access | `client` on the public VRF and `ops` on the private VRF, both behind the border pair |
+| ClusterMesh | `c1` and `c2` share `demo`. The management cluster `c0` stays outside the mesh. |
+| Management network | Docker bridge `fabric-mgmt` for host access, image pulls and the lab's Git server |
+
+Every cluster has one K3s server. A host outage would affect the entire lab.
+The experiments do not establish control-plane high availability, capacity
+at hundreds of nodes or survival of established TCP connections.
+
+## Pitfalls the design must handle
+
+1. **Reachability.** Cilium advertises prefixes over BGP. The host still
+   needs [routes to remote pods](03-design-decisions.md#4-how-nodes-reach-remote-podcidrs---done).
+2. **Withdrawal and recovery.** Carrier loss, BGP timers and installed
+   routes change at different times. Probe both directions during a fault
+   and keep probing while restoring links.
+3. **Isolation.** Check the actual route tables, source addresses and policy
+   decisions. A local namespace can still contain routable pod IPs.
+4. **Datapath.** Check driver support for XDP, watch BPF map pressure and
+   account for netkit bypassing `cilium_host` when capturing traffic.
+   [Allow for fabric VXLAN overhead](02-ip-plan.md#mtu) even with native routing.
+5. **Mesh state.** A cached backend can outlive a disconnected cluster.
+   Mesh mTLS covers control-plane traffic. The default plan leaves pod
+   traffic unencrypted.
+
+## Moving to bare metal
+
+Use the lab as a design reference. The measured runs used container nodes.
+Review these changes before attempting a physical deployment.
+
+| Layer | What to adapt |
+|---|---|
+| Switches | Review generated `frr.conf` against the switch OS. Translate the Linux VRF, bridge and VXLAN commands in `init.sh` for that platform. |
+| Hosts | Provision the OS and Kubernetes separately. Move `node0`, uplink addresses, ECMP routes and sysctls from [node-init.sh](../lab/scripts/node-init.sh) into persistent host networking. |
+| Cilium | Set `cilium.containerNodes: false`, regenerate and review the cgroup, bandwidth manager and device settings on the actual NICs. |
+| GitOps | Replace anonymous lab Git, the K3s token and local CA storage. Review the chart and image sources, administrative access and TLS on the ops Gateway. |
+| Platform | Choose a domain, storage class, control-plane redundancy and backup plan. Replace the Docker management network and lab clients with the site's networks. |
+
+See the [multi-cluster guidelines](06-multi-cluster-guidelines.md) for
+training and inference placement and the [runbook](04-runbook.md) for
+the deployment sequence used in the lab.

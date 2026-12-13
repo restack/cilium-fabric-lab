@@ -1,29 +1,28 @@
 # Architecture
 
-Interactive version: open [architecture.html](architecture.html) in a browser
-(overlay buttons, deep links `#ns`, `#ew`, `#ctl`, `#iso`, `#logic`). The images
-below are exported from it with `docs/tools/export-diagrams.py`.
+[Docs](README.md) · [Failure domains](#planes-and-failure-domains) · [Traffic paths](#traffic-paths) · [IP plan](02-ip-plan.md)
+
+Two workload clusters share a routed fabric and a management cluster.
+Argo CD reconciles applications from `c0`. ClusterMesh exchanges service and
+identity information between `c1` and `c2`. The switches forward pod traffic
+directly between racks.
 
 ![Clusters and control planes](images/clusters.svg)
 
+Open [architecture.html](architecture.html) locally to select a traffic
+overlay, or use the [static diagrams](README.md#diagrams) on GitHub.
+
 ## Layers
 
-```
- Phase 2  platform/   Argo CD hub (c0) -> one ApplicationSet per cluster
-                      Cilium + fabric BGP (adopted), Envoy Gateway, Gateways,
-                      VictoriaMetrics/Grafana, demo apps, Tetragon (opt-in)
- ───────────────────────────────────────────────────────────────────────────
- Phase 1  bootstrap/  Helmfile per cluster: Cilium, cilium-fabric (BGP/LB IPAM),
-                      Argo CD on the hub (c0). Everything Argo CD itself depends on.
- ───────────────────────────────────────────────────────────────────────────
- Phase 0  lab/        containerlab: FRR EVPN/VXLAN leaf-spine, two ToRs per
-                      rack, K3s nodes dual-homed to both
-                      (stands in for racks, cabling and the switch team)
-```
+[`lab/plan.yaml`](../lab/plan.yaml) defines the inventory. `just lab gen`
+renders the topology, switch and node configs, Helmfile environments,
+Cilium and BGP values and Argo CD cluster list.
 
-`lab/plan.yaml` is the single source of truth. `just lab gen` renders the
-topology, every FRR config, every K3s config, the Helmfile environments, the
-per-cluster Cilium values and the Argo CD cluster list from it.
+| Phase | Owner | Responsibility |
+|---|---|---|
+| 0 · [Lab](../lab/) | containerlab | Connect FRR switches and dual-homed K3s nodes |
+| 1 · [Bootstrap](../bootstrap/) | Helmfile | Install Cilium and fabric BGP resources everywhere, plus Argo CD on `c0` |
+| 2 · [Platform](../platform/) | Argo CD | Adopt Cilium and BGP resources, then deploy Gateways, monitoring and workloads |
 
 ## Clusters and roles
 
@@ -33,13 +32,9 @@ per-cluster Cilium values and the Argo CD cluster list from it.
 | `c1` | workload | rack1 + rack2; edge nodes `c1-w1`, `c1-w2` | edge + ops Gateways, applications | yes |
 | `c2` | workload | rack3 + rack2; edge nodes `c2-w1`, `c2-w2` | edge + ops Gateways, applications | yes |
 
-- **Management is hub-and-spoke**: the Argo CD on `c0` pushes to every cluster.
-- **ClusterMesh is a full mesh** between workload clusters: each cluster runs a
-  `clustermesh-apiserver`, the others connect to it. There is no hub.
-- **Data never goes through either**: pod-to-pod traffic is routed by the fabric.
-
-`c0` has no public uplinks. It stays out of the ClusterMesh, so it does
-not import workload identities, endpoints or services through the mesh.
+Rack 2 contains an edge node from each workload cluster. A rack failure
+can therefore affect both clusters. Each cluster's other edge node lives
+in a different rack. The [node table](02-ip-plan.md#nodes) shows the placement.
 
 ## Planes and failure domains
 
@@ -61,7 +56,7 @@ run. Upstream isolation and a remote cluster outage run separately.
 | `c0` paused | Full | Both edge Gateways must respond and the global Service must still use both clusters while GitOps and monitoring pause. |
 | `c2` mesh API scaled to zero while `c0` is paused | Full | With local backends unready, `c1` must still reach known `c2` pods. Those pods and their routes remain available. |
 | One public cable down | Full | New Gateway requests during route withdrawal. On a shared bridge the hold and graceful-restart timers can delay withdrawal. |
-| All data ports on `leaf1a` down | Full | New Gateway and API requests, plus private BGP sessions to the twin. Both servers and spines see link loss. |
+| All data ports on `leaf1a` down | Full | Probe the Gateway and API through [staged recovery](05-verification.md#cable-and-tor-port-loss). Both spine sessions and the return routes must recover before server ports reopen. |
 | All `c2` nodes paused | [`--cluster-outage` only](05-verification.md#remote-cluster-outage) | The caller in `c1` can still select unreachable `c2` backends while the mesh retains their service information. |
 | Network partition between workload clusters | Untested | The mesh connection and pod routes can fail independently. A connected mesh cannot prove pod reachability. |
 | Both spine links down, server links up | [`--upstream` only](05-verification.md#tor-upstream-isolation) | The API node still selected the isolated ToR. New requests timed out through the end of the 30 s window. |
@@ -75,16 +70,10 @@ that affects only pod traffic may leave the mesh connected.
 Each edge Gateway also has its own IP. The lab has no mechanism to redirect
 clients from a failed Gateway IP to the other cluster's IP.
 
-Why the mesh scales: without KVStoreMesh every agent on every node opens a
-session to every remote cluster (nodes x clusters). With it, one cache per
-cluster talks to the remote clusters and local agents only read the local
-cache, so remote connections grow with the number of clusters, not nodes.
-Limits to plan for: 255 clusters per mesh (511 with
-`clustermesh.maxConnectedClusters`, at the cost of identities), non-overlapping
-PodCIDRs and a shared CA. With many clusters, export only the namespaces that
-need it (`clustermesh.defaultGlobalNamespace: false`) and consider a partial
-mesh (region or tenant groups); see
-[06-multi-cluster-guidelines.md](06-multi-cluster-guidelines.md).
+KVStoreMesh maintains remote connections on behalf of the local agents.
+The agents read a local cache. This reduces the number of remote connections
+as a cluster gains nodes. The [multi-cluster guidelines](06-multi-cluster-guidelines.md)
+cover identity sharing, namespace scope and policy.
 
 ## Fabric
 
@@ -99,44 +88,40 @@ each with its own ASN. Each ToR has two VRFs, each mapped to an L3VNI
 | `public` | 50001 | `198.18.<rack>.0/24` on `pub0` / `pub1` | Public LB IPs (`198.19.0.0/16`), the "internet" (`203.0.113.0/24`) |
 | `private` | 50002 | links `10.81.<rack>.0/24` + node IPs `10.80.<rack>.0/24` on `prv0` / `prv1` | Node IPs, PodCIDRs (`10.100.0.0/14`), internal LB IPs (`10.90.0.0/16`), ops (`10.89.0.0/24`) |
 
-Each ToR's segment is its own L2 domain (nothing is stretched, no MLAG).
-Leaves accept server sessions as BGP dynamic neighbors on each segment, so
-adding a node needs no switch change. Inbound prefix lists only accept what a
-server may own (PodCIDR /24s, LB /32s, its rack's node IP /32s) and nothing is
-sent back to servers.
+The two switches in a rack use separate L2 segments with the same prefixes.
+Each accepts dynamic BGP neighbors from its local segments and filters
+incoming prefixes by VRF, range and length. The filters constrain what
+servers can advertise. They do not assign each allowed prefix to one server.
+The switches advertise no routes back to the nodes.
 
 ## Nodes
 
-```
-   K3s node (container)                                ToR a        ToR b
-  ┌───────────────────────────────────────────┐
-  │ eth0   192.168.200.x       mgmt            │── docker bridge (OOB, image pulls, kubectl)
-  │ node0  10.80.r.x/32        node IP (dummy) │   announced by Cilium to both ToRs
-  │ prv0   10.81.r.x + node IP ────────────────┼── leafNa  VRF private  BGP: node IP, PodCIDR, internal LB
-  │ prv1   10.81.r.x + node IP ────────────────┼────────────── leafNb   (same, second session)
-  │ pub0   198.18.r.x ─────────────────────────┼── leafNa  VRF public   BGP: public LB IPs   (edge only)
-  │ pub1   198.18.r.x ─────────────────────────┼────────────── leafNb   (same)               (edge only)
-  │ routes: 10.64.0.0/10 src node IP, ECMP via leafNa + leafNb (prv0, prv1)
-  │         203.0.113.0/24 ECMP via pub0 + pub1; default via eth0
-  └───────────────────────────────────────────┘
-```
+The [README diagram](../assets/readme/hero.svg) follows `c1-cp` in rack 1.
+Its two private sessions use `10.81.1.11` as their source. The node advertises
+`10.80.1.11/32` to both switches. An edge node such as `c1-w1` adds two
+public sessions.
 
-- **Dual-homed, routed, no bond.** Each uplink is a plain L3 link to one ToR
-  with its own BGP session. Traffic is ECMP in both directions. Carrier loss
-  removes a host next hop from use. The fabric may take longer to withdraw
-  the route (design decisions #27).
-- **The node IP belongs to no link.** It sits on the dummy `node0` and, as a
-  `/32`, on every private uplink; Cilium announces it as a `/32` to both ToRs.
-  Sessions run from a separate link address because FRR refuses a `/32` whose
-  next hop is itself (design decisions #28). Both ToRs also advertise the
-  rack's whole node IP prefix, so nodes are reachable before Cilium runs.
+| Interface | Attached to | Purpose |
+|---|---|---|
+| `eth0` | Docker management bridge | Host access, image pulls and default route |
+| `node0` | Dummy interface | Stable Kubernetes node IP |
+| `prv0` / `prv1` | Private VRF on ToR a / b | Node IP, PodCIDR and internal LB advertisements. Static ECMP for `10.64.0.0/10`. |
+| `pub0` / `pub1` | Public VRF on ToR a / b | Edge nodes advertise public LB IPs and use ECMP to reach `203.0.113.0/24`. |
+
+- **Independent uplinks.** Each link has its own BGP session. Traffic uses
+  [ECMP in both directions](03-design-decisions.md#27-dual-tor-with-l3-ecmp-instead-of-mlaglacp---done).
+  Carrier loss removes a host next hop from use. The fabric may take longer
+  to withdraw the route.
+- **Stable node IP.** The same `/32` sits on `node0` and both private uplinks.
+  Cilium advertises it to both ToRs. A [separate BGP source address](03-design-decisions.md#28-node-ip-on-a-dummy-interface-bgp-from-a-link-address---done-finding)
+  keeps the advertised prefix from pointing to itself as the next hop.
+  Both ToRs also advertise the rack's whole node IP prefix so nodes are
+  reachable before Cilium runs.
 - The Kubernetes node IP is the private one, so kubelet, the API server,
   ClusterMesh and pod traffic all use the east-west network.
-- Cilium never installs node routes (`autoDirectNodeRoutes: false`) and its BGP
-  control plane does not import routes. Nodes reach every private destination
-  through one static aggregate, ECMP over both ToRs; the fabric holds the
-  specific routes. This covers pitfall 1 in the design goals (Cilium does not
-  import routes) and keeps node-to-node reachability independent of Cilium.
+- Cilium does not learn routes from BGP.
+  With `autoDirectNodeRoutes: false`, nodes use the static aggregate to
+  reach remote PodCIDRs. The fabric holds the specific routes.
 - `pub0`/`pub1` only route the "internet" prefix. In a real IDC that is the
   default route; here the default stays on the management NIC so images can be
   pulled.
@@ -164,7 +149,7 @@ sent back to servers.
 | `loadBalancer.acceleration` | `best-effort` | XDP where the driver supports it |
 | `bgpControlPlane.enabled` | `true` | BGP v2 API |
 | `gatewayAPI.enabled` | `false` | North-south L7 is Envoy Gateway (see design decisions) |
-| `clustermesh.apiserver.kvstoremesh` | `true` | Agents read remote state from a local cache |
+| `clustermesh.apiserver.kvstoremesh.enabled` | `true` | Agents read remote state from a local cache |
 | `clustermesh.defaultGlobalNamespace` | `false` | Only namespaces annotated `clustermesh.cilium.io/global=true` are shared (`demo`) |
 | TLS | `cronJob` + shared `cilium-ca` | Deterministic manifests for Argo CD, same CA in every cluster |
 
@@ -181,7 +166,9 @@ BGP resources (`cilium-fabric` release):
 
 ## Traffic paths
 
-North-south (`client` -> `198.19.1.10`, edge Gateway on c1):
+### North-south
+
+An external request to `198.19.1.10` enters through the `c1` edge Gateway.
 
 ![North-south path](images/topology-north-south.svg)
 
@@ -194,7 +181,9 @@ North-south (`client` -> `198.19.1.10`, edge Gateway on c1):
    VRF private), possibly in the other cluster through the global service.
 5. Reply leaves via `pub0` or `pub1` (ECMP route to `203.0.113.0/24`).
 
-East-west (pod on c1-w2 -> pod on c2-cp):
+### East-west
+
+A pod on `c1-w2` sends to a pod on `c2-cp`.
 
 ![East-west path](images/topology-east-west.svg)
 
@@ -203,26 +192,31 @@ East-west (pod on c1-w2 -> pod on c2-cp):
 2. leaf2a or leaf2b, VRF private: `10.102.x.0/24` via VTEPs 10.255.0.31 and
    .32 (both ToRs of rack3 learned it from c2-cp over BGP).
 3. VXLAN (L3VNI 50002) -> leaf3a or leaf3b -> c2-cp `prv0` or `prv1` -> pod.
-   No NAT, identity-aware policy still applies because ClusterMesh shares
-   identities.
+   The destination sees the original source IP. Remote identity labels
+   depend on [namespace sharing](06-multi-cluster-guidelines.md#2-what-to-share-across-the-clustermesh).
 
-Control planes (ClusterMesh, Argo CD on c0 -> spoke APIs, metrics to c0)
-never leave VRF private:
+### Management and isolation
+
+The mesh API, Argo CD's connections to the workload APIs and metrics sent
+back to `c0` use the private VRF.
 
 ![Control-plane paths](images/topology-control-planes.svg)
 
-Isolation: the external client has no route to pod, node or internal LB IPs;
-operators enter VRF private through the ops network:
+The public VRF has no route to pod, node or internal LB IPs. The lab
+client deliberately sends probes for private addresses to the border,
+where forwarding stops. Operators use the private VRF through `ops`.
 
 ![Isolation](images/topology-isolation.svg)
 
 ## GitOps
 
-Helmfile installs `cilium` and `cilium-fabric` on every cluster and `argocd`
-on `c0` on day 0 (hub first). The Argo CD on `c0` then adopts `cilium-<cluster>` and `cilium-fabric-<cluster>` from
-the same values files (generated from `lab/plan.yaml`) and deploys the rest:
-`envoy-gateway`, `gateways`, `vmagent`, `victoria-metrics`, `grafana`, demos
-and routes (see the clusters diagram at the top).
+The bootstrap and platform phases follow [ziwon/homelab](https://github.com/ziwon/homelab).
+Helmfile starts with `c0`, installs `cilium` and `cilium-fabric` on every
+cluster and installs Argo CD on `c0`. The hub then adopts both network
+releases through each cluster's [network overlay](../platform/stacks/00-core/overlays/c1/network.yaml).
+Both tools read the generated values for each release. Cilium also uses
+[shared defaults](../bootstrap/releases/cilium/values/default.yaml).
+The hub deploys the Gateways, monitoring stack, demo workloads and routes.
 
 - One ApplicationSet per cluster scans `platform/stacks/*/overlays/<overlay>`
   for the cluster's overlays: `all` everywhere, `mesh` on workload clusters,
@@ -232,5 +226,6 @@ and routes (see the clusters diagram at the top).
 - The hub targets spoke API server node IPs over VRF private. Static host
   routes and rack prefixes provide a path independent of Cilium LB IPs.
   Recovery still requires a working fabric, hub and spoke API.
-- Git is served inside the fabric (`git`, soft-serve) because the target IDC is
-  air-gapped; `just platform publish` pushes the working tree there.
+- Argo CD watches the lab's Soft Serve repository. A push to GitHub alone
+  leaves the lab unchanged. See [publishing a snapshot](04-runbook.md#bring-up)
+  before running `just platform publish`.

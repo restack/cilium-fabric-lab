@@ -1,18 +1,27 @@
 # Verification Results
 
+[Docs](README.md) · [Full suite](#full-suite) · [Upstream isolation](#tor-upstream-isolation) · [Cluster outage](#remote-cluster-outage) · [Earlier runs](#historical-results) · [Findings](#findings-made-while-building-the-lab)
+
 ## Running the checks
 
-- `just test` checks the plan, generated topology and verification logic with
-  fixtures and a loopback HTTP server. It needs Bash, Python 3.10+ with PyYAML
-  and Jinja2, curl and jq. It does not connect to Docker or Kubernetes.
-- `just verify --quick` still marks local podinfo pods unready and restores them.
-- `just verify` also pauses the hub, scales the remote mesh API to zero and
-  disables switch ports. Setup errors stop the run. On exit, including Ctrl+C,
-  the script attempts to restore every outstanding change.
-- `just verify --upstream` runs only the [ToR isolation experiment](#tor-upstream-isolation).
-  It temporarily disrupts traffic to the first workload cluster.
-- `just verify --cluster-outage` runs only the [remote cluster experiment](#remote-cluster-outage).
-  It pauses all nodes in the second workload cluster for three minutes.
+Start with [offline checks](../README.md#quick-start) or [inspect the running lab](04-runbook.md#inspect-a-running-lab).
+The last two commands below are separate experiments. The default suite
+does not run them.
+
+| Command | Scope | Effect on the lab |
+|---|---|---|
+| `just test` | Plan, topology and probe logic with fixtures and a loopback HTTP server | None |
+| `just ci` | [PR checks](#pull-request-checks), including chart rendering and schema validation | None. Helm downloads charts. |
+| `just verify --quick` | Routing, GitOps, isolation and mesh checks | Temporarily marks local podinfo backends unready |
+| `just verify` | Quick checks plus hub, mesh API, cable and ToR faults | Pauses `c0`, scales the `c2` mesh API to zero and disables switch ports |
+| `just verify --upstream` | [ToR upstream isolation](#tor-upstream-isolation) | Disconnects `leaf1a` from both spines for 30 s while server ports stay up |
+| `just verify --cluster-outage` | [Remote cluster outage](#remote-cluster-outage) | Pauses all three `c2` nodes for 180 s |
+
+The verifier attempts to undo each fault on exit, including Ctrl+C.
+After an interruption, use the [recovery checklist](04-runbook.md#after-an-interrupted-verification)
+before starting another run.
+
+### What counts as a successful check
 
 The global Service must return 30 valid HTTP 200 responses. Both clusters must
 answer during the spread check. Only the remote cluster may answer during
@@ -21,9 +30,11 @@ and API measurements check the HTTP status and response body. The GitOps check
 compares the complete set of Application names from the root and active
 overlays, including after the hub comes back.
 
-See [failure domains](01-architecture.md#planes-and-failure-domains) for
-the limits of each test and the [recovery checklist](04-runbook.md#after-an-interrupted-verification)
-if a fault remains active.
+The [failure domains](01-architecture.md#planes-and-failure-domains) determine
+which paths each test exercises. The [full suite thresholds](#reading-failover-measurements)
+allow some loss during a link fault and require zero failures from the first
+restore command. The separate isolation and outage experiments report loss
+during the fault and check recovery independently.
 
 ## Full suite
 
@@ -68,8 +79,13 @@ while a second `c2` training pod could reach it.
 
 ### Cable and ToR port loss
 
-The first run at `7664360` finished with **106 passed, 2 failed**.
-Both failures occurred **after** the command to restore `leaf1a`.
+The [Gateway timeline](../assets/readme/timeouts.svg) compares the second
+run below with the [upstream isolation experiment](#tor-upstream-isolation).
+It plots the start of each timed-out request during the fault. Recovery
+samples appear separately in the table.
+
+In the first run at `7664360`, both failed checks involved requests
+starting **after** the command to restore `leaf1a`.
 The verifier enabled its two spine and three server ports in a single
 batch, without waiting for routes. The last Gateway timeout started
 1.905 s after that command and the last API timeout started 2.714 s
@@ -319,6 +335,9 @@ backends during a mesh API outage. The lab returned to `0s` after the test.
 
 ## Historical results
 
+<details>
+<summary>2026-12-12 runs with the original verifier, including single-homed links and GR changes</summary>
+
 The following measurements predate the [full suite](#full-suite) above.
 The earlier verifier could accept a partial set of responses, count HTTP
 errors as successes and miss a failed fault injection. Its request rate
@@ -330,7 +349,7 @@ cluster `c0` + workload clusters `c1`, `c2`).
 Host: Intel Core Ultra 9 285K, 128 GB, Ubuntu 24.04, kernel 7.0.0-44, Docker 29.9,
 containerlab 0.78.
 
-### `just verify` - 108 passed, 0 failed
+### Original full runs
 
 Two full runs after the dual-ToR change: one on a lab where the `devices`
 fix (finding #12) was rolled out through Argo CD, one on a lab built from
@@ -444,6 +463,8 @@ the sessions using that config. The original probe reported these results.
 
 Takeaways: keep GR on (Cilium upgrades restart agents often), and roll peer
 config changes per rack instead of one cluster-wide object when GR is off.
+
+</details>
 
 ## Findings made while building the lab
 

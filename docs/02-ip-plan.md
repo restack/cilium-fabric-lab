@@ -1,6 +1,11 @@
 # IP and ASN Plan
 
-Authoritative source: [`lab/plan.yaml`](../lab/plan.yaml). This page explains it.
+[Docs](README.md) · [Plan source](../lab/plan.yaml) · [Node addresses](#nodes) · [Fixed IPs](#fixed-ips)
+
+To trace a route, look up the destination in the fixed IP or node table,
+then match the route's next hops to the [rack VTEPs](#racks-and-tors).
+For example, `198.19.1.10` is the `c1` edge Gateway. With both edge
+proxies ready, the border sees paths through both ToRs in racks 1 and 2.
 
 ## Validating changes
 
@@ -29,7 +34,7 @@ range and the `ge` and `le` bounds in `fabric.serverPrefixFilter`.
 | `10.101.0.0/16`, `10.102.0.0/16`, `10.103.0.0/16` | private | PodCIDRs of c1 / c2 / c0 (`/24` per node) |
 | `10.211.0.0/16`, `10.212.0.0/16`, `10.213.0.0/16` | none | Service CIDRs of c1 / c2 / c0 (never routed) |
 | `198.18.<rack>.0/24` | public | Rack segment on `pub0` / `pub1` (edge nodes only); not advertised, used for BGP peering |
-| `198.19.<cluster>.0/24` | public | Public LB pool |
+| `198.19.1.0/24`, `198.19.2.0/24` | public | Public LB pools for `c1` and `c2` |
 | `203.0.113.0/24` | public | "Internet" in the border rack (`client` = `.10`) |
 
 Aggregates the design relies on:
@@ -40,29 +45,31 @@ Aggregates the design relies on:
   VRF private (other clusters' pods, node IPs, LB IPs, ops) is never
   masqueraded.
 - `10.100.0.0/14` covers every cluster's PodCIDR (leaf prefix filter).
-- The host already uses `10.42.0.0/16`, `10.142.0.0/16`, `172.16-24.x` and
-  `100.64.0.0/10` (Tailscale); the plan avoids all of them.
+- Check the Docker management subnet and generated prefixes against
+  existing host networks before deploying.
 
 ## ASNs
 
-| Who | ASN |
-|-----|-----|
-| spine1, spine2 | 65000 (shared, so a spine never re-advertises a leaf route to the other spine) |
-| leaf1a / leaf1b, leaf2a / leaf2b, leaf3a / leaf3b | 65111 / 65112, 65121 / 65122, 65131 / 65132 |
-| border1 / border2 | 65191 / 65192 |
+| Speaker | ASN |
+|---|---:|
+| `spine1` and `spine2` | 65000 |
+| `leaf1a` / `leaf1b` | 65111 / 65112 |
+| `leaf2a` / `leaf2b` | 65121 / 65122 |
+| `leaf3a` / `leaf3b` | 65131 / 65132 |
+| `border1` / `border2` | 65191 / 65192 |
+| `c0` management node | 64600 |
+| `c1` workload nodes | 64601 |
+| `c2` workload nodes | 64602 |
 
-Each ToR has its own ASN. With a shared ASN per rack, a ToR would reject its
-twin's routes as an AS-path loop and could not reach a server whose cable to
-it is down (it would need `allowas-in`).
-| cluster c0 node (management) | 64600 |
-| cluster c1 nodes | 64601 |
-| cluster c2 nodes | 64602 |
+Each ToR has its own ASN. With a shared ASN per rack, a ToR would reject
+its twin's routes as an AS-path loop. This matters when a local link to a
+server is down and the other ToR can still reach it.
 
 ## Fixed IPs
 
 | Cluster | ClusterMesh API | edge Gateway (public) | ops Gateway (internal) | Metrics |
 |---------|-----------------|------------------------|-------------------------|---------|
-| c0 (management) | - (not in mesh) | - (no public NIC) | 10.90.3.20 | 10.90.3.30 |
+| c0 (management) | — | — | 10.90.3.20 | 10.90.3.30 |
 | c1 | 10.90.1.10 | 198.19.1.10 | 10.90.1.20 | - |
 | c2 | 10.90.2.10 | 198.19.2.10 | 10.90.2.20 | - |
 
@@ -74,6 +81,9 @@ it is down (it would need `allowas-in`).
 | rack2 | leaf2a | leaf2b | 10.255.0.21 / .22 | 192.168.200.13 / .14 |
 | rack3 | leaf3a | leaf3b | 10.255.0.31 / .32 | 192.168.200.15 / .16 |
 | border | border1 | border2 | 10.255.0.91 / .92 | 192.168.200.17 / .18 |
+
+The two border hosts use `203.0.113.10` (`client`) and `10.89.0.10` (`ops`).
+These are the [return routes to check during recovery](04-runbook.md#take-a-tor-out-of-service).
 
 Both ToRs of a rack carry the same segment prefixes, each on its own bridge
 (nothing is stretched). A server reaches ToR a (`.1`) through `prv0`/`pub0`

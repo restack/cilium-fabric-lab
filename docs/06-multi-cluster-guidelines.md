@@ -1,9 +1,11 @@
 # Multi-Cluster Guidelines
 
-How to size and split clusters, what to share across the ClusterMesh, and how
-teams work with the result. The lab (`c0` management + `c1`/`c2` workload) is
-one instance of these rules; [01-architecture.md](01-architecture.md) shows how
-it is built and [05-verification.md](05-verification.md) what was measured.
+[Docs](README.md) · [Cluster placement](#1-one-large-cluster-or-several-smaller-ones) · [Namespace sharing](#2-what-to-share-across-the-clustermesh) · [Failure modes](#when-a-remote-backend-disappears)
+
+The [default lab](01-architecture.md#clusters-and-roles) runs management on
+`c0` and shares selected workload state between `c1` and `c2`. The placement
+examples below extend that model to larger deployments. The lab has seven
+nodes and does not measure capacity at those scales.
 
 ## 1. One large cluster or several smaller ones
 
@@ -17,7 +19,7 @@ cluster per application.
 | Utilization | The scheduler sees everything; large GPU jobs fit in one place | Capacity is fragmented; a job can never exceed one cluster |
 | Blast radius | API server / etcd trouble, a bad CNI upgrade or a bad admission webhook hits everything | Contained to one cluster |
 | Upgrades | Long, all-or-nothing, hard to canary | Cluster by cluster; canary with per-cluster version pins (`clusters[].versions` in the plan) |
-| Tenant isolation | Namespaces, RBAC, quotas (soft); CRD and operator versions shared by all | Hard boundary; per-team versions possible |
+| Tenant isolation | Namespaces, RBAC, quotas (soft); CRD and operator versions shared by all | Independent API servers and operator versions. Network isolation still needs policy. |
 | Scale pressure | etcd size, API watch load (a kubelet and a cilium-agent per node), identities and ipcache entries grow with every pod | Small per cluster; remote state only for shared namespaces |
 | Networking | Native service discovery | ClusterMesh, global services, CIDR and cluster-ID planning |
 | Observability | One place | Central collection required (here: `c0`) |
@@ -70,22 +72,23 @@ cluster spans both:
 
 ### Scaling one cluster on this fabric
 
-The fabric design does not change with cluster size: one
-`CiliumBGPClusterConfig` per rack and dynamic BGP neighbors on the leaves work
-for three nodes or hundreds. What does change for a large single cluster:
+The generator groups BGP peers by rack and node role. Dynamic neighbors
+avoid per-node switch configuration. Capacity still depends on the address
+plan, the number of peers and prefixes per leaf, and the amount of remote
+state held by each node.
 
-- Kubernetes' published limits (5,000 nodes, 150,000 pods, 110 pods per node)
-  are ceilings; API and etcd pressure is felt well before them.
-- Every node holds identities and ipcache entries for every pod; watch
-  `cilium_bpf_map_pressure`.
-- Enable `ciliumEndpointSlice.enabled` to batch endpoint updates and reduce API
-  server watch load from cilium-agents.
+- With a `/16` pool and `/24` per node, each cluster has 256 node subnets.
+  Check [pool sizes and filters](02-ip-plan.md#validating-changes) before scaling.
+- Track API and etcd load alongside BPF map pressure and ipcache size.
+- Consider `ciliumEndpointSlice.enabled` to batch endpoint updates. Measure
+  the effect on watch load and convergence in the target environment.
 
 ## 2. What to share across the ClusterMesh
 
-By default (`clustermesh.defaultGlobalNamespace: true`) every namespace is
-global: each cluster receives every remote pod's endpoint and identity, even
-for `kube-system` or `monitoring`. For production, invert it:
+The lab opts into sharing. Both clusters set `defaultGlobalNamespace: false`.
+Only [`demo`](../platform/stacks/05-workloads/overlays/mesh/namespaces.yaml)
+is global. The following example applies the same model to an inference
+namespace.
 
 ```yaml
 # Cilium values (all mesh clusters)
@@ -94,7 +97,7 @@ clustermesh:
 ```
 
 ```yaml
-# Only namespaces that talk across clusters
+# Export the identities and endpoints that remote clusters need
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -103,14 +106,15 @@ metadata:
     clustermesh.cilium.io/global: "true"
 ```
 
-Why: less state per node (ipcache, BPF map pressure), less churn propagated to
-every cluster, more headroom in the mesh-wide identity space (about 65,000 with
-255 clusters), and pods in local namespaces are invisible to other clusters.
+Limiting exports reduces the number of remote endpoints and identities
+held by each cluster. It does not change the fabric's PodCIDR routes.
 
 ### Rules
 
-1. **Share both ends.** A caller in cluster A and a backend in cluster B only
-   connect if *both* namespaces are global.
+1. **Share both ends for identity-aware policy.** Mark the caller and backend
+   namespaces global when peers need remote workload identities. The
+   [direct pod IP experiment](05-verification.md#clustermesh-namespace-sharing)
+   shows why discovery and reachability need separate checks.
 2. **A global service needs both** a global namespace and the service
    annotation `service.cilium.io/global: "true"`.
 3. **Sharing is mesh-wide.** A global namespace is visible to every connected
@@ -119,12 +123,11 @@ every cluster, more headroom in the mesh-wide identity space (about 65,000 with
 4. **Churn costs everyone.** Every pod start/stop in a global namespace is sent
    to every cluster. For large, fast-autoscaling deployments, consider exposing
    them through a Gateway or LB IP instead of the mesh.
-5. **Local is not isolated.** Endpoints and identities of local namespaces are
-   not synced, so nothing can *discover* them - but on a natively routed
-   fabric a pod in another cluster can still *reach* their pod IPs. Measured:
-   the connection succeeds and the receiving cluster sees the source as a bare
-   IP with identity `world`. Isolate with a policy, as the lab does for
-   `training`:
+5. **Enforce isolation with policy.** In the lab a caller from an unshared
+   namespace could still reach a remote training pod by IP before policy
+   enforcement. The destination saw the source as `world`. The
+   [training policy](../platform/stacks/05-workloads/overlays/mesh/training.yaml)
+   permits same-namespace callers in the local cluster and host probes.
 
    ```yaml
    apiVersion: cilium.io/v2
@@ -153,17 +156,18 @@ every cluster, more headroom in the mesh-wide identity space (about 65,000 with
 | Namespace | Global | Reason |
 |-----------|--------|--------|
 | `inference` | yes | Model endpoints in both clusters behind a global Service for load sharing and local readiness failover |
-| Callers of inference (`app`, API gateway) | yes | Rule 1: both ends |
-| Shared data services (feature store online store, model registry) | only if called from another cluster | Per service, only when needed |
-| `training` | no | Jobs stay inside one cluster; GPU traffic never crosses clusters |
+| Callers of inference (`app`, API gateway) | yes | Remote ingress policy selects the caller's identity |
+| Shared data services (online feature store, model registry) | if needed | Share only where remote discovery or identity matters |
+| `training` | no | Keep jobs inside one cluster and restrict ingress by policy |
 | `monitoring`, `kube-system`, `argocd`, `envoy-gateway-system` | no | Cluster-local |
 | `demo` (lab) | yes | Global `podinfo` service (stands in for `inference`) |
 | `training` (lab) | no | `trainer` Service with a global annotation that has no effect; cluster-local policy |
 
 ### Measured in the lab
 
-Switching an existing mesh to `defaultGlobalNamespace: false` with only `demo`
-annotated (what c1 holds about c2):
+The [original namespace experiment](05-verification.md#clustermesh-namespace-sharing)
+measured what `c1` held about `c2` before and after enabling opt-in sharing.
+Only `demo` was annotated.
 
 | | Before (all namespaces global) | After (`demo` only) |
 |---|---|---|
@@ -177,18 +181,34 @@ annotated (what c1 holds about c2):
 Order used: annotate the namespaces first, then flip the default (rule 6). The
 flip is a Cilium config change, so agents and `clustermesh-apiserver` roll once.
 
+### When a remote backend disappears
+
+Treat readiness, mesh connectivity and client access to a Gateway as
+separate signals.
+
+| Failure | Observation in the lab |
+|---|---|
+| Local podinfo backends unready | [All 30 requests reached `c2`](05-verification.md#clustermesh-and-hub-availability) in each run, including the case with `c0` paused and the `c2` mesh API stopped. |
+| All `c2` processes paused | At the default `0s` TTL, timeouts continued through the last second of the 180 s window. A 30 s TTL removed the remote service about 137 s after the pause. |
+| One cluster's public Gateway unreachable | The Gateways have different IPs. The lab does not redirect clients between them. |
+
+The [cache comparison](05-verification.md#remote-cluster-outage) measured
+one freeze per setting. Detection time varied. A pod-network partition
+could leave mesh connections up, so cache expiry alone cannot establish
+application health. Use the [runbook](04-runbook.md#compare-clustermesh-cache-settings)
+to repeat the comparison.
+
 ## 3. Metrics, logs and traces
 
-Collection here is **push from every cluster to `c0`**: vmagent scrapes only its
-own cluster and remote-writes to VictoriaMetrics on `c0` (`10.90.3.30`) over
-VRF private. That path does not use the ClusterMesh (`c0` is not even a
-member), so the sharing rules above do not affect it. Keep logs (a node agent
-shipping to a store on `c0`) and traces on the same push model.
+Each vmagent scrapes its own cluster and sends metrics to VictoriaMetrics
+on `c0` (`10.90.3.30`) over the private VRF. This path works independently
+of ClusterMesh and namespace sharing. A future logging or tracing stack
+could use the same pattern with local collectors and a central store.
 
 | If you ... | Then |
 |------------|------|
-| Scrape pods of another cluster directly (central pull) | `monitoring` must be global and policies must allow it - prefer per-cluster agents |
-| Read Hubble flows or Hubble metrics for traffic to a local remote namespace | The peer shows as `world` / a bare IP; namespace and workload labels are empty |
+| Scrape pods of another cluster directly (central pull) | Check routes and ingress policy. Share `monitoring` if the policy needs its remote identity. |
+| Inspect traffic from an unshared namespace in another cluster | Hubble may show `world` or a bare IP without namespace and workload labels. |
 | Write policies that select another cluster's `monitoring` | That namespace must be global |
 
 ## 4. How teams work with it
@@ -196,14 +216,16 @@ shipping to a store on `c0`) and traces on the same push model.
 | Team | Owns | How |
 |------|------|-----|
 | Platform | Clusters, Cilium, BGP/fabric config, gateways, observability, the management cluster | GitOps: `lab/plan.yaml` + `platform/`; upgrades canary one cluster first |
-| Service / ML teams | Their namespaces (or a dedicated cluster when they need special hardware, CRD versions or compliance) | PRs adding apps under `platform/stacks/*/overlays/*`; quotas per namespace |
+| Service / ML teams | Their namespaces (or a dedicated cluster when they need special hardware, CRD versions or compliance) | App definitions under `platform/stacks/*/overlays/*` and quotas per namespace |
 | Network team | Leaves, spines, prefix filters | Review plan changes that add racks, VRFs or prefixes |
 
-Working agreements:
+### Suggested working agreements for teams
 
-- Every change is a Git PR; nobody `helm upgrade`s or `kubectl edit`s a
-  cluster (break-glass excepted, see the runbook).
+- Keep changes in Git and use the [day-2 workflow](04-runbook.md#day-2-change-cilium).
+  Use [break-glass recovery](04-runbook.md#break-glass-argo-cd-unavailable-or-a-bad-cilium-change)
+  when the controller cannot reconcile.
 - Each cluster has a named owning team and on-call.
-- New cross-cluster calls come with a request to make both namespaces global.
+- Review which services and identities a new cross-cluster call needs.
+  Document the namespace sharing decision and the policy that permits the call.
 - New clusters are added through the plan (IDs, CIDRs, racks) so addressing
   and mesh membership stay consistent.

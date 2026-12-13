@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cilium Fabric Lab - Architecture</title>
 <style>
   :root {
@@ -13,10 +14,19 @@
     --c-bad: var(--destructive, #dc2626);
   }
   body {
-    margin: 0;
+    max-width: 1160px;
+    margin: 0 auto;
+    padding: 16px;
     background: var(--background, #fff);
     color: var(--foreground, #171717);
     font-family: var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
+  }
+  h1 { margin: 0 0 16px; font-size: 22px; letter-spacing: -.02em; }
+  .diagram { overflow-x: auto; }
+  .diagram svg { min-width: 860px; }
+  .pan { display: none; }
+  @media (max-width: 891px) {
+    .pan { display: block; font-size: 13px; margin: 0 0 8px; }
   }
   .bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 2px 0 10px; }
   .bar .lbl { font-size: 12px; color: var(--muted-foreground, #737373); margin-right: 2px; }
@@ -60,7 +70,10 @@
   .flow { fill: none; stroke-width: 3.6; stroke-linecap: round; stroke-dasharray: 9 6; animation: dash 1.1s linear infinite; }
   .flow.ctl { stroke-dasharray: 3 6; stroke-width: 3; }
   @keyframes dash { to { stroke-dashoffset: -15; } }
-  @media (prefers-reduced-motion: reduce) { .flow { animation: none; } }
+  @media (prefers-reduced-motion: reduce) {
+    .flow { animation: none; }
+    .base, .path { transition: none; }
+  }
   .tag { font-size: 11px; font-weight: 600; }
   .cap {
     font-size: 13px; line-height: 1.55; margin: 10px 0 2px; padding: 2px 0 2px 10px; min-height: 42px;
@@ -75,6 +88,7 @@
 </style>
 </head>
 <body>
+<h1>Cilium Fabric Lab</h1>
 
 <div class="bar">
   <span class="lbl">View</span>
@@ -82,6 +96,7 @@
   <button class="tab" data-view="logic">Clusters &amp; control planes</button>
 </div>
 
+<p class="pan">Scroll the diagram sideways to see all racks and clusters.</p>
 <div class="view on" id="view-topo">
   <div class="bar">
     <span class="lbl">Overlay</span>
@@ -91,16 +106,20 @@
     <button class="ov" data-path="ctl">Control planes</button>
     <button class="ov" data-path="iso">Isolation</button>
   </div>
-  <svg id="topo" viewBox="0 0 960 478" role="img" aria-label="Fabric, racks and nodes"></svg>
+  <div class="diagram" role="region" aria-label="Network topology" tabindex="0">
+    <svg id="topo" viewBox="0 0 960 478" role="img" aria-label="Fabric, racks and nodes"></svg>
+  </div>
   <div class="cap" id="cap-topo"></div>
 </div>
 
 <div class="view" id="view-logic">
-  <svg id="logic" viewBox="0 0 960 790" role="img" aria-label="Clusters and control planes"></svg>
+  <div class="diagram" role="region" aria-label="Cluster relationships" tabindex="0">
+    <svg id="logic" viewBox="0 0 960 790" role="img" aria-label="Clusters and control planes"></svg>
+  </div>
   <div class="cap">
-    <b>Management is hub-and-spoke</b>: Argo CD on the management cluster <b>c0</b> pushes to c1 and c2 (Helmfile only does day 0).
-    <b>ClusterMesh is a full mesh</b> between the workload clusters, with no hub. <b>Data never passes through either</b>: pods talk over the fabric.
-    So c0 going down pauses deployments and central metrics, but user and cross-cluster traffic keep flowing.
+    <b>Argo CD on c0</b> manages all three clusters. <b>ClusterMesh</b> shares selected
+    services and identities between c1 and c2. Pod traffic stays on the routed fabric.
+    During the hub pause, both workload Gateways still answered.
   </div>
 </div>
 
@@ -266,31 +285,28 @@
   tag(g, 470, 108, "ops → ops Gateways (c0: Argo CD, Grafana · c1 / c2: Hubble)", PRV);
 
   const caps = {
-    "": "Use the <b>Overlay</b> buttons to trace traffic. Every rack has two ToRs and every node is cabled to both - plain routed links, " +
-        "no MLAG, no LACP. On VRF private (<b>prv0/prv1</b>) each node peers with both ToRs and announces its node IP (a /32 on node0), PodCIDR " +
-        "and internal LB IPs; traffic is ECMP in both directions. Only <b>edge</b> nodes - two per workload cluster, in different racks - also " +
-        "have <b>pub0/pub1</b> and public sessions for public LB IPs. Control-plane nodes and the management cluster <b>c0</b> are private-only.",
-    ns: "<b>North-south</b>: client → edge Gateway 198.19.1.10. The border's VRF public ECMPs over L3VNI 50001 (VXLAN) to both ToRs of every " +
-        "rack whose edge node runs an Envoy proxy → node pub0 or pub1 → Cilium BPF load balancer → local Envoy. With externalTrafficPolicy=Local " +
-        "there is no SNAT and the client IP is kept. A dead ToR only removes its next hops; its twin keeps serving the rack.",
-    ew: "<b>East-west (cross-cluster)</b>: pod on c1-w2 → pod on c2-cp. netkit → BPF host routing → the node's static 10.64.0.0/10 route " +
-        "(ECMP over prv0/prv1) → leaf2a or leaf2b VRF private → EVPN type-5 (L3VNI 50002) → leaf3a or leaf3b → c2-cp. Native routing with no " +
-        "NAT and no Cilium tunnel; ClusterMesh keeps identity-based policy across clusters. Neither c0 nor ClusterMesh is on this path.",
-    ctl: "<b>Control planes</b>: Argo CD on c0 reaches the c1 / c2 API servers on their node IPs and vmagents remote-write to c0 " +
-        "(10.90.3.30); ClusterMesh runs directly between c1 and c2 (10.90.x.10, mTLS, shared CA) with no hub. Everything stays in VRF private. " +
-        "Node IPs are reachable through both ToRs even before Cilium runs, so c0 can repair a cluster whose Cilium or BGP is broken.",
-    iso: "<b>Isolation</b>: the client lives in VRF public only, so there is no route at all to pod IPs, internal LB IPs, node IPs or c0 " +
-        "(traffic ends at the border). Operators enter VRF private from the ops zone and reach the ops Gateways: Argo CD and Grafana on c0, Hubble on every cluster.",
+    "": "Every node connects to both switches in its rack. Cilium advertises node IPs, PodCIDRs and internal load balancer IPs over <b>prv0/prv1</b>. " +
+        "Only edge nodes have <b>pub0/pub1</b> for public load balancers. Choose an overlay to trace a path.",
+    ns: "The <b>public VRF</b> forwards traffic to 198.19.1.10 over L3VNI 50001. Both ToRs in each edge rack can reach a local Envoy proxy. " +
+        "With externalTrafficPolicy=Local the proxy sees the client IP. A server can still select a ToR that has lost only its spine links.",
+    ew: "A pod on <b>c1-w2</b> reaches a pod on <b>c2-cp</b> via the static 10.64.0.0/10 route, the rack 2 ToRs and L3VNI 50002 to rack 3. " +
+        "The source IP survives the crossing. Namespace sharing controls which remote identity labels are available to policy.",
+    ctl: "<b>Argo CD</b> reaches the workload APIs over private node IPs. Agents send metrics to 10.90.3.30. " +
+        "<b>ClusterMesh</b> connects c1 and c2 over the private VRF using mTLS. Cached services may outlive a mesh disconnect.",
+    iso: "The <b>public VRF</b> lacks routes to private pod, node and internal load balancer addresses. The border stops these probes. " +
+        "Operators reach Argo CD and Grafana on c0 and Hubble on all three clusters through the private ops Gateways.",
+
   };
   const capTopo = document.getElementById("cap-topo");
   const showPath = (id) => {
     Object.entries(overlays).forEach(([k, g]) => g.classList.toggle("show", k === id));
     topo.classList.toggle("focus", !!id);
     capTopo.innerHTML = caps[id] || caps[""];
-    document.querySelectorAll(".ov").forEach((b) => b.classList.toggle("on", b.dataset.path === id));
+    document.querySelectorAll(".ov").forEach((b) => {
+      b.classList.toggle("on", b.dataset.path === id);
+      b.setAttribute("aria-pressed", String(b.dataset.path === id));
+    });
   };
-  document.querySelectorAll(".ov").forEach((b) => b.addEventListener("click", () => showPath(b.dataset.path)));
-  showPath("");
 
   // ------------------------------------------------------------------ logical
   const lg2 = document.getElementById("logic");
@@ -310,7 +326,7 @@
   };
   topBox(20, "Helmfile · day 0", "every cluster, c0 first");
   topBox(260, "lab/plan.yaml", "renders fabric, nodes, values");
-  topBox(500, "Git · in-fabric", "air-gapped · 192.168.200.30");
+  topBox(500, "Git · in-fabric", "Soft Serve · 192.168.200.30");
   arr("M260,48 L224,48");
   arr("M460,48 L496,48");
   txt(lg2, 242, 40, "s", "values");
@@ -378,8 +394,8 @@
     txt(lg2, 480, cy - 7, "s halo", label1);
     txt(lg2, 480, cy + 16, "s halo", label2);
   };
-  conn(2, "ClusterMesh", "full mesh · mTLS");
-  conn(4, "global service", "same name + ns");
+  conn(2, "ClusterMesh", "c1 ↔ c2 · mTLS");
+  conn(4, "global service", "demo / podinfo");
 
   const chip2 = (x, s) => {
     el("rect", { x, y: 738, width: 300, height: 40, rx: 8, class: "box" }, lg2);
@@ -387,18 +403,27 @@
   };
   chip2(20, "Users → edge Gateways · VRF public only");
   chip2(330, "Operators → ops Gateways · VRF private");
-  chip2(640, "c0 down → no deploys; traffic keeps flowing");
+  chip2(640, "Hub paused · both Gateways responded");
 
   // ------------------------------------------------------------------ tabs
-  document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => {
-    document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x === b));
-    document.querySelectorAll(".view").forEach((v) => v.classList.toggle("on", v.id === `view-${b.dataset.view}`));
+  const display = () => {
+    const hash = location.hash.slice(1);
+    const view = hash === "logic" ? "logic" : "topo";
+    document.querySelectorAll(".tab").forEach((button) => {
+      button.classList.toggle("on", button.dataset.view === view);
+      button.setAttribute("aria-pressed", String(button.dataset.view === view));
+    });
+    document.querySelectorAll(".view").forEach((v) => v.classList.toggle("on", v.id === "view-" + view));
+    if (view === "topo") showPath(Object.hasOwn(overlays, hash) ? hash : "");
+  };
+  document.querySelectorAll(".ov").forEach((b) => b.addEventListener("click", () => {
+    location.hash = b.dataset.path;
   }));
-
-  // Deep links when opened in a browser: #logic, #ns, #ew, #ctl, #iso
-  const h = location.hash.slice(1);
-  if (h === "logic") document.querySelector('.tab[data-view="logic"]').click();
-  else if (overlays[h]) showPath(h);
+  document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => {
+    location.hash = b.dataset.view === "logic" ? "logic" : document.querySelector(".ov.on").dataset.path;
+  }));
+  window.addEventListener("hashchange", display);
+  display();
 })();
 </script>
 </body>
