@@ -31,10 +31,20 @@ up:
 down:
     just lab down
 
-# Offline regression tests for verification (no lab required)
+# Offline plan, topology and verifier regression tests
 test:
     python3 -m unittest discover -s tests
     bash tests/test_checks.sh
+
+# Run the PR checks without a lab (Helm downloads the pinned charts)
+ci:
+    just lab check
+    just test
+    ruff check .
+    git ls-files -z '*.sh' | xargs -0 shellcheck -x
+    # Helm templates are checked after rendering.
+    git ls-files -z '*.yaml' '*.yml' ':!platform/gitops/templates/*' | xargs -0 yamllint -d '{rules: {key-duplicates: enable, trailing-spaces: enable}}'
+    just platform validate --schema
 
 verify *args:
     ./tests/verify.sh {{args}}

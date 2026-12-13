@@ -14,14 +14,8 @@ render cluster:
 
 # Render every cluster (incl. disabled overlays) and the gitops chart
 [group('validate')]
-validate:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    helm template fabric-platform gitops -f gitops/values.yaml -f gitops/clusters.yaml >/dev/null
-    for c in $(python3 -c 'import yaml; [print(c["name"]) for c in yaml.safe_load(open("gitops/clusters.yaml"))["clusters"]]'); do
-      n=$(python3 hacks/render.py "$c" --overlay disabled | grep -c '^kind:')
-      echo "$c: ${n} objects rendered"
-    done
+validate *args:
+    python3 hacks/validate.py {{args}}
 
 # Push the working tree to the in-fabric Git server Argo CD watches
 [group('gitops')]

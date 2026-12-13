@@ -14,6 +14,7 @@ import glob
 import subprocess
 import sys
 import tempfile
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +47,21 @@ def app_files(cluster: str, overlays: list[str]) -> list[Path]:
     return files
 
 
-def render_app(app: dict[str, Any], params: dict[str, str]) -> str:
+@cache
+def pull_chart(directory: Path, chart: tuple[str, ...], version: str) -> Path:
+    # A separate folder per source prevents name collisions between repositories.
+    destination = Path(tempfile.mkdtemp(dir=directory))
+    subprocess.run(
+        ["helm", "pull", *chart, "--version", version, "--destination", str(destination)],
+        check=True,
+    )
+    (archive,) = destination.glob("*.tgz")
+    return archive
+
+
+def render_app(
+    app: dict[str, Any], params: dict[str, str], chart_dir: Path | None = None
+) -> str:
     sources = app.get("sources") or [app["source"]]
     chart_src = next((src for src in sources if "chart" in src), None)
     if chart_src is None:
@@ -57,13 +72,16 @@ def render_app(app: dict[str, Any], params: dict[str, str]) -> str:
         chart_ref = [chart_src["chart"], "--repo", repo]
     else:
         chart_ref = [f"oci://{repo}/{chart_src['chart']}"]
+    version = str(chart_src["targetRevision"])
+    if chart_dir is not None:
+        chart_ref = [str(pull_chart(chart_dir, tuple(chart_ref), version))]
+    else:
+        chart_ref.extend(["--version", version])
     cmd = [
         "helm",
         "template",
         helm.get("releaseName", app["name"]),
         *chart_ref,
-        "--version",
-        str(chart_src["targetRevision"]),
         "--namespace",
         app["namespace"],
     ]
@@ -73,7 +91,10 @@ def render_app(app: dict[str, Any], params: dict[str, str]) -> str:
         values.write(substitute(helm.get("values", ""), params))
         values.flush()
         cmd += ["-f", values.name]
-        out = subprocess.run(cmd, check=True, capture_output=True, text=True)
+        out = subprocess.run(cmd, capture_output=True, text=True)
+        if out.stderr:
+            print(f"{app['name']} ({version}): {out.stderr.rstrip()}", file=sys.stderr)
+        out.check_returncode()
     return out.stdout
 
 

@@ -59,7 +59,7 @@ ip link add node0 type dummy 2>/dev/null || true
 ip addr replace "$PRV_NODE_IP/32" dev node0
 ip link set node0 up
 
-setup_vrf "$PRV_ADDR" "$PRV_NODE_IP" "${PRV_ROUTES:-}" "$PRV_UPLINKS"
+setup_vrf "${PRV_ADDR:?missing private link address}" "$PRV_NODE_IP" "${PRV_ROUTES:-}" "$PRV_UPLINKS"
 if [ -n "${PUB_ADDR:-}" ]; then
   setup_vrf "$PUB_ADDR" "$PUB_ADDR" "${PUB_ROUTES:-}" "$PUB_UPLINKS"
 fi

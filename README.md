@@ -127,11 +127,14 @@ You need Docker, containerlab >= 0.78, just, helm 3, helmfile 1.x, kubectl,
 cilium-cli, jq and python3 with PyYAML and Jinja2, on Linux >= 6.8 (netkit).
 
 ```bash
-just test      # offline verifier regression tests (no lab required)
+just test      # offline plan, topology and verifier tests
 just up        # fabric -> K3s -> Cilium/BGP -> Argo CD -> platform (~10 min)
 just verify    # --quick skips resilience and link faults but still toggles podinfo readiness
 just down      # remove every container of the lab
 ```
+
+Run [`just ci`](docs/05-verification.md#pull-request-checks) to reproduce
+the PR checks without deploying the lab. Helm needs network access to fetch charts.
 
 A full `just verify` run saves [failover reports and individual HTTP samples](docs/05-verification.md#reading-failover-measurements)
 in a new directory under `tests/results/`. The quick run skips these measurements.

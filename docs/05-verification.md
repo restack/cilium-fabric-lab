@@ -2,8 +2,9 @@
 
 ## Running the checks
 
-- `just test` exercises the verification logic with fixtures and a loopback HTTP server.
-  It needs Bash, Python 3.10+, curl and jq. It does not connect to Docker or Kubernetes.
+- `just test` checks the plan, generated topology and verification logic with
+  fixtures and a loopback HTTP server. It needs Bash, Python 3.10+ with PyYAML
+  and Jinja2, curl and jq. It does not connect to Docker or Kubernetes.
 - `just verify --quick` still marks local podinfo pods unready and restores them.
 - `just verify` also pauses the hub, scales the remote mesh API to zero and
   disables switch ports. Setup errors stop the run. On exit, including Ctrl+C,
@@ -15,6 +16,35 @@ failover. The local training Service must return 20 local hostnames. Gateway
 and API measurements check the HTTP status and response body. The GitOps check
 compares the complete set of Application names from the root and active
 overlays, including after the hub comes back.
+
+## Pull request checks
+
+[GitHub Actions](../.github/workflows/ci.yaml) runs `just ci` on pull requests
+and pushes to `main`. To reproduce the job on Linux, use Git, Bash, Python
+3.11, Helm 3.19.0, jq and curl. From the repository root, run
+
+```bash
+venv=$(mktemp -d)
+python3 -m venv "$venv"
+source "$venv/bin/activate"
+python3 -m pip install -r tests/requirements-ci.txt
+just ci
+```
+
+- `just lab check` validates the [IP plan](02-ip-plan.md#validating-changes)
+  and compares generated files with the checkout.
+- `just test` also matches K3s labels to Cilium BGP selectors and checks every
+  peer against the containerlab link, ToR interface, ASN and FRR VRF.
+- Ruff, ShellCheck and yamllint check Python, shell and static YAML files.
+- `just platform validate --schema` downloads each chart version once per
+  run and renders the GitOps chart and each cluster's apps, including disabled
+  overlays. Every resource needs `apiVersion`, `kind` and `metadata.name`.
+  Built-in resources must pass strict Kubernetes 1.36 schema validation.
+  Argo CD, Cilium, Envoy Gateway and Gateway API custom resources receive
+  only the basic field checks. Omit `--schema` to run with just Helm and PyYAML.
+
+The job requires network access to chart repositories. It runs without cluster
+credentials and leaves fault injection to `just verify` on a lab host.
 
 ## Reading failover measurements
 
