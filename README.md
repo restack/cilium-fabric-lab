@@ -142,6 +142,8 @@ just platform apps
 
 ## Docs
 
+Reading paths by role are in [docs/README.md](docs/README.md).
+
 | Document | What it holds |
 |----------|---------------|
 | [Design goals](docs/00-design-goals.md) | Target environment, requirements and the pitfalls the design must handle |

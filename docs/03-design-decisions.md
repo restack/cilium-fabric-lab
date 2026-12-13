@@ -220,8 +220,6 @@ a network path to spoke API servers. See the failure-domain table in
 1.8 with two TracingPolicies (writes to credentials/K3s state; TCP connects
 leaving the private space). Move it to `overlays/all` to enable.
 
-## Lab-only findings
-
 ### 24. Cluster sizing and mesh sharing - guidance
 Split clusters by what fails and upgrades together (environment, failure
 domain, criticality), keep management apart, run training as one large GPU
@@ -253,6 +251,8 @@ not required, one NIC pair with VRF / VLAN sub-interfaces gives the same
 logical separation at half the hardware. Link redundancy is a separate axis,
 covered by #27.
 
+## Lab-only findings
+
 ### 26. Nested Cilium needs the node cgroup - done
 With nodes as containers, cilium-agent auto-mounted cgroup2 inside its own
 cgroup namespace and attached socket-LB to its own container cgroup. Pods then
@@ -260,6 +260,8 @@ sent ClusterIP traffic untranslated out of the node. Fix (as on kind):
 `cgroup.autoMount.enabled: false`, `cgroup.hostRoot: /sys/fs/cgroup`, rendered
 only when `cilium.containerNodes: true`. Found by listing cgroup BPF
 attachments with `bpftool cgroup tree` from the host.
+
+## Fabric redundancy
 
 ### 27. Dual ToR with L3 ECMP instead of MLAG/LACP - done
 Every rack has two ToR leaves. A server has one routed uplink per ToR and VRF
