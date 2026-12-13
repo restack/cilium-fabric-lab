@@ -2,8 +2,10 @@
 
 import copy
 import io
+import tempfile
 import unittest
 from contextlib import redirect_stderr
+from pathlib import Path
 from unittest.mock import patch
 
 import yaml
@@ -28,6 +30,30 @@ class PlanTests(unittest.TestCase):
     def test_valid_plan_is_not_mutated(self) -> None:
         gen.build_model(self.plan)
         self.assertEqual(self.plan, PLAN)
+
+    def test_cache_ttl_is_scoped_to_the_observer(self) -> None:
+        self.c1["clustermeshCacheTTLSeconds"] = 30
+        self.c2.pop("clustermeshCacheTTLSeconds", None)
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(gen, "ROOT", Path(tmp)),
+            patch.object(gen, "LAB_DIR", Path(tmp) / "lab"),
+            patch("builtins.print"),
+        ):
+            gen.render(gen.build_model(self.plan), check=False)
+            values = Path(tmp) / "bootstrap/releases/cilium/values/clusters"
+            for name, expected in (("c0", None), ("c1", "30s"), ("c2", None)):
+                mesh = yaml.safe_load((values / f"{name}.yaml").read_text())["clustermesh"]
+                self.assertEqual(mesh.get("cacheTTL"), expected)
+
+    def test_cache_ttl_requires_mesh_and_nonnegative_integer(self) -> None:
+        for bad in (-1, 0.5, True, "30s"):
+            self.c1["clustermeshCacheTTLSeconds"] = bad
+            self.reject("c1: clustermeshCacheTTLSeconds")
+        self.c1["clustermeshCacheTTLSeconds"] = 0
+        gen.build_model(self.plan)
+        self.hub["clustermeshCacheTTLSeconds"] = 30
+        self.reject("c0: clustermeshCacheTTLSeconds")
 
     def test_duplicate_cluster_name(self) -> None:
         self.c2["name"] = self.c1["name"]

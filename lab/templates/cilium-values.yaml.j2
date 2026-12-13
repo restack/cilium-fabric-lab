@@ -43,6 +43,9 @@ bandwidthManager:
 
 {% if c.mesh %}
 clustermesh:
+{% if c.clustermeshCacheTTLSeconds is defined %}
+  cacheTTL: "{{ c.clustermeshCacheTTLSeconds }}s"
+{% endif %}
   apiserver:
     service:
       annotations:

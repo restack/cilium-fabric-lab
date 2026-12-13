@@ -12,6 +12,7 @@ default:
     echo "  just up       fabric -> clusters -> Cilium/BGP -> Argo CD -> platform"
     echo "  just verify   end-to-end checks (fabric, BGP, isolation, mesh, failover)"
     echo "  just verify --upstream   isolate one ToR from its spines for 30s (disruptive)"
+    echo "  just verify --cluster-outage   pause all nodes in the second workload cluster (disruptive)"
     echo "  just down     destroy everything"
     echo ""
     just --list --list-submodules

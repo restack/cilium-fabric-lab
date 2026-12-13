@@ -87,7 +87,7 @@ def measure(
     """Stream one record per scheduled request, even when several are in flight."""
     if seconds <= 0:
         raise ValueError("measurement duration must be positive")
-    service = "edge" if clusters else "api"
+    service = "podinfo" if url == PODINFO else "edge" if clusters else "api"
     allowed = clusters or {"api"}
     output = threading.Lock()
 
@@ -157,6 +157,8 @@ def main(args: list[str]) -> int:
     if mode == "measure":
         seconds, url, *clusters = params
         if clusters:
+            if url == PODINFO:
+                time.sleep(2)  # Allow kubectl attach and pod DNS to settle.
             measure(int(seconds), url, set(clusters))
             return 0
         # K3s rejects anonymous /version. Only the public CA goes to disk.

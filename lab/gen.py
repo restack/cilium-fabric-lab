@@ -334,6 +334,13 @@ def build_model(plan: dict[str, Any]) -> dict[str, Any]:
         cluster.setdefault("mesh", cluster["role"] == "workload")
         if cluster["mesh"] and "clustermeshIP" not in cluster:
             raise PlanError(f"{cluster['name']}: mesh clusters need clustermeshIP")
+        if "clustermeshCacheTTLSeconds" in cluster:
+            ttl = cluster["clustermeshCacheTTLSeconds"]
+            if not cluster["mesh"] or type(ttl) is not int or ttl < 0:
+                raise PlanError(
+                    f"{cluster['name']}: clustermeshCacheTTLSeconds requires a mesh member "
+                    "and a non-negative integer"
+                )
 
         racks_of_cluster: dict[str, dict[str, Any]] = {}
         servers = [n for n in cluster["nodes"] if n["role"] == "server"]

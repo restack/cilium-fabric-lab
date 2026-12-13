@@ -183,6 +183,32 @@ and the workload API.
 3. Restore the spine links first. Check underlay, EVPN and VRF routes before
    enabling the server ports. Recheck both ToRs, BGP peers and traffic.
 
+## Compare ClusterMesh cache settings
+
+Schedule two interruptions of the second workload cluster. Keep the hub
+running. The [outage test](05-verification.md#remote-cluster-outage) reads the
+live TTL and never edits Cilium. A TTL change rolls the Cilium agents and
+mesh API on the observing cluster.
+
+1. Check `just bootstrap mesh c1`, `just bootstrap mesh c2` and
+   `just platform apps`. Run `just verify --cluster-outage` with the default
+   `0s`. Save the printed report directory.
+2. Uncomment `clustermeshCacheTTLSeconds: 30` on **c1** in `lab/plan.yaml`.
+   Follow [day-2 changes](#day-2-change-cilium), including regeneration,
+   validation and publishing. Wait for `cilium-c1` to be Synced and Healthy
+   and the mesh to reconnect in both directions.
+3. Run `just verify --cluster-outage` again. Confirm the new report says
+   `30s`. Compare disconnect, cache revocation, remote service removal and
+   request failures across the runs.
+4. Remove the override, regenerate, validate and publish again. Confirm the
+   `clustermesh-cache-ttl` value in `fabric-c1`'s `kube-system/cilium-config`
+   is back to `0s`. Check both mesh directions and Argo CD applications.
+
+If a `c2` Application still shows `Unknown` after the cluster recovers,
+inspect its conditions. A comparison against the paused API can leave a
+cached TLS handshake timeout. Once the API is reachable, run
+`just platform refresh` and recheck `just platform apps`.
+
 ## After an interrupted verification
 
 `just verify` attempts cleanup on exit, including Ctrl+C. A forced kill or
@@ -190,6 +216,12 @@ failed cleanup can leave a fault active. Use the run log and
 [measurement files](05-verification.md#reading-failover-measurements) to
 identify the affected hosts and ports. Check the following before retrying.
 
+- For `--cluster-outage`, inspect the containers printed by the test with
+  `docker inspect -f '{{.Name}} {{.State.Paused}}' clab-fabric-c2-{cp,w1,w2}`
+  on the default topology. Use `docker unpause` only for containers the run
+  left paused. Confirm all `c2` nodes are Ready, the temporary
+  `mesh-outage-*` pod in `c1/demo` is gone and both mesh directions recovered.
+  Restore any temporary TTL override through Git.
 - Restore only the ToR ports disabled by the run. Check BGP on both ToRs.
   For `--upstream`, use the `target` and `ports` in the run's `before.json`.
   Confirm that the private route to `ops` and the public route to `client`

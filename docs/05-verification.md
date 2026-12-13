@@ -11,6 +11,8 @@
   the script attempts to restore every outstanding change.
 - `just verify --upstream` runs only the [ToR isolation experiment](#tor-upstream-isolation).
   It temporarily disrupts traffic to the first workload cluster.
+- `just verify --cluster-outage` runs only the [remote cluster experiment](#remote-cluster-outage).
+  It pauses all nodes in the second workload cluster for three minutes.
 
 The global Service must return 30 valid HTTP 200 responses. Both clusters must
 answer during the spread check. Only the remote cluster may answer during
@@ -159,6 +161,70 @@ run=tests/results/REPLACE_WITH_RUN_ID
 jq '{path, phases, last_failure_after_up_s, clean_tail, recovered}' "$run"/upstream-*.json
 jq '{target, ports, leaves, node}' "$run"/isolated.json
 ```
+
+## Remote cluster outage
+
+`just verify --cluster-outage` measures what a pod on `c1-cp` sees when all
+of `c2` stops responding. The temporary caller in `demo` sends a fresh HTTP
+request to `podinfo.demo.svc:9898` every 200 ms with a 500 ms timeout. It
+checks HTTP 200 and the backend cluster in the body. Both clusters must
+answer during a healthy baseline of at least 25 requests.
+
+The verifier checks the live node inventory and containerlab labels, then
+pauses `c2-cp`, `c2-w1` and `c2-w2` with Docker. This freezes the processes
+on all three nodes together, including the mesh API and workloads. The
+interfaces and kernel stay up. A host power cut or a network partition
+could have different detection times. No traffic goes through an edge Gateway
+in this test.
+
+The verifier samples the `c1` KVStoreMesh remote readiness and cache
+revocation counter, plus the caller's Cilium agent remote service and
+endpoint counts, about every two seconds. Reported event times are first
+observations relative to the first pause command. Metric collection and
+HTTP requests run independently. A missing event is recorded as null.
+Remote service and endpoint gauges cover the entire remote cluster.
+
+On restore, both clusters must answer in the final 25 consecutive successful
+requests. The mesh must reconnect and the initial remote service count must
+return. A complete run records any losses during the outage separately.
+See the [runbook](04-runbook.md#compare-clustermesh-cache-settings) for the
+two settings and cleanup.
+
+```bash
+run=tests/results/REPLACE_WITH_RUN_ID
+jq '{ttl, phases, during_outcomes, disconnect_s, revocation_s,
+     services_removed_s, last_failure_s, recovered}' "$run/outage.json"
+```
+
+The raw HTTP and metric streams are `podinfo.jsonl` and `mesh.jsonl`.
+
+### Cache TTL comparison on 2026-12-13
+
+**A 30 s TTL took about 137 s from the start of the outage to remove the
+remote service.** KVStoreMesh first had to detect that `c2` was unavailable.
+Each setting was measured once on the running lab. All 26 baseline requests
+succeeded in each run. Every failed request was a timeout.
+
+| Observation from `c1` | Default `0s` | `30s` |
+|-----------------------|-------------:|------:|
+| First mesh disconnect observed | 84.97 s | 106.45 s |
+| Cache revoked and remote service count dropped to zero | Never observed | 136.84 s |
+| Failed requests during the 180 s pause | 471/900 (52.3%) | 315/900 (35.0%) |
+| Last failed request started after pause | 179.99 s | 134.36 s |
+| Failed requests after resume | 22/224 | 0/224 |
+| First request served by `c2` after resume, by start time | 6.97 s | 43.34 s |
+| Run ID | `20261213T135626Z-u1fgjx3d` | `20261213T140057Z-dhud76to` |
+
+With `0s`, 252 of 476 requests timed out between the first observed
+disconnect and resume. With `30s`, the revocation counter incremented
+30.39 s after the observed disconnect. **All 216 requests after observed
+removal and before resume reached `c1`.** The remote endpoint gauge stayed
+at four in both runs. Use the remote service count and probe responses to
+assess backend selection.
+
+Detection times differed between runs, so the overall percentages alone
+cannot quantify the effect of the TTL. A short TTL can also remove reachable
+backends during a mesh API outage. The lab returned to `0s` after the test.
 
 ## Historical results
 

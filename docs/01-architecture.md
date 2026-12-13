@@ -62,15 +62,15 @@ stricter HTTP and fault checks.
 | `c2` mesh API scaled to zero while `c0` is paused | Full | With local backends unready, `c1` must still reach known `c2` pods. Those pods and their routes remain available. |
 | One public cable down | Full | New Gateway requests during route withdrawal. On a shared bridge the hold and graceful-restart timers can delay withdrawal. |
 | All data ports on `leaf1a` down | Full | New Gateway and API requests, plus private BGP sessions to the twin. Both servers and spines see link loss. |
-| Entire remote workload cluster down | Untested | The surviving cluster may still send global Service traffic to unreachable backends. |
+| All `c2` nodes paused | [`--cluster-outage` only](05-verification.md#remote-cluster-outage) | The caller in `c1` can still select unreachable `c2` backends while the mesh retains their service information. |
 | Network partition between workload clusters | Untested | The mesh connection and pod routes can fail independently. A connected mesh cannot prove pod reachability. |
 | Both spine links down, server links up | [`--upstream` only](05-verification.md#tor-upstream-isolation) | The API node still selected the isolated ToR. New requests timed out through the end of the 30 s window. |
 
 The workload clusters inherit Cilium's `clustermesh.cacheTTL: 0s` default.
-After a mesh disconnect, cached remote service information has no automatic
-expiry. A nonzero TTL would remove stale backends after a sustained
-disconnect, including healthy pods during a mesh API outage. It cannot
-detect a partition that affects only pod traffic.
+The observing cluster retains cached remote service information after a
+disconnect. A nonzero TTL starts when the mesh detects the disconnect.
+Expiry can also remove healthy backends during a mesh API outage. A partition
+that affects only pod traffic may leave the mesh connected.
 
 Each edge Gateway also has its own IP. The lab has no mechanism to redirect
 clients from a failed Gateway IP to the other cluster's IP.

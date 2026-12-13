@@ -26,6 +26,12 @@ after day 0. One plan renders every switch, node and Helm config, and
 on 2026-12-13, 54/150 new Gateway requests and 71/150 API requests timed
 out. The isolated ToR remained eligible for host ECMP.
 
+**A 30 s ClusterMesh cache TTL did not give 30 s failover.** With all `c2`
+nodes paused, `c1` detected the disconnect after 106 s. It dropped the remote
+service around 137 s after the pause. All 216 subsequent requests before
+resume succeeded locally. With the default `0s`, timeouts continued through
+the last second of the [180-second test](docs/05-verification.md#remote-cluster-outage).
+
 ### Earlier full runs
 
 The last recorded full run started from a lab built from scratch with `just up`
@@ -78,8 +84,8 @@ Each Kubernetes node:
 | `prv0`, `prv1` | VRF private on ToR a / b | PodCIDR and internal LB IPs; every node |
 | `pub0`, `pub1` | VRF public on ToR a / b | Public LB IPs; edge nodes only |
 
-Nodes use static ECMP over both ToRs. A whole workload cluster outage
-and a partition between clusters remain [untested](docs/01-architecture.md#planes-and-failure-domains).
+Nodes use static ECMP over both ToRs. The [failure domain table](docs/01-architecture.md#planes-and-failure-domains)
+distinguishes a frozen workload cluster from an untested network partition.
 
 ## Scope
 
@@ -148,6 +154,8 @@ in a new directory under `tests/results/`. The quick run skips these measurement
 
 Run [`just verify --upstream`](docs/05-verification.md#tor-upstream-isolation)
 separately to isolate a ToR from its spines. Expect request loss during this test.
+[`just verify --cluster-outage`](docs/05-verification.md#remote-cluster-outage)
+pauses all three `c2` nodes for 180 seconds to measure the global Service from `c1`.
 
 Explore the running lab before removing it with `just down`.
 

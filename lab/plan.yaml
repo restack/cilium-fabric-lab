@@ -202,6 +202,8 @@ clusters:
   # private-only.
   # A public Gateway needs >= 2 edge nodes in >= 2 racks (checked by gen.py).
   - name: c1
+    # Optional outage experiment on the observing cluster. Omit for the chart default.
+    # clustermeshCacheTTLSeconds: 30
     id: 1
     asn: 64601
     podCIDR: 10.101.0.0/16

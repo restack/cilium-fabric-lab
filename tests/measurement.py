@@ -105,11 +105,11 @@ def observe(rows: list[Sample], down: float, up: float) -> dict[str, Any]:
     return result
 
 
-def report(args: argparse.Namespace) -> bool:
-    if args.stream.suffix != ".jsonl" or args.seconds <= 0:
+def validated_samples(stream: Path, seconds: int) -> list[Sample]:
+    if stream.suffix != ".jsonl" or seconds <= 0:
         raise ValueError("expected a JSONL stream and a positive duration")
-    rows = read_samples(args.stream)
-    count = round(args.seconds / INTERVAL)
+    rows = read_samples(stream)
+    count = round(seconds / INTERVAL)
     if [row["slot"] for row in rows] != list(range(count)):
         raise ValueError("missing or duplicate samples")
     for i, row in enumerate(rows):
@@ -119,6 +119,11 @@ def report(args: argparse.Namespace) -> bool:
             or not 0 <= row["started"] - expected < INTERVAL
         ):
             raise ValueError(f"invalid timing at slot {i}")
+    return rows
+
+
+def report(args: argparse.Namespace) -> bool:
+    rows = validated_samples(args.stream, args.seconds)
     if args.observe:
         if args.max_percent is not None or args.max_last is not None:
             raise ValueError("specify both thresholds or --observe")

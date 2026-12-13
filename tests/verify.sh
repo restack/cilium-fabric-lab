@@ -2,6 +2,7 @@
 # End-to-end verification of the fabric lab.
 #
 # --upstream runs only the spine-link isolation experiment.
+# --cluster-outage pauses every node of the second workload cluster.
 # The regular suite restores the following changes on exit:
 #   - mesh failover    : marks podinfo pods unready via /readyz/disable
 #   - resilience       : pauses the management cluster and stops one
@@ -24,7 +25,8 @@ case "$#:${1:-}" in
   0:) ;;
   1:--quick) QUICK=true ;;
   1:--upstream) UPSTREAM=true ;;
-  *) echo "usage: just verify [--quick | --upstream]" >&2; exit 2 ;;
+  1:--cluster-outage) exec python3 "${ROOT}/tests/outage.py" ;;
+  *) echo "usage: just verify [--quick | --upstream | --cluster-outage]" >&2; exit 2 ;;
 esac
 
 PASS=0
