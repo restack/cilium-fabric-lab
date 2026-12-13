@@ -72,34 +72,3 @@ ports() { # ports <router> <check|up|down> <port>...
     exit "$failed"
   ' sh "$@"
 }
-
-probe() { # probe <host> <seconds> <url> [allowed podinfo clusters...]
-  local host="$1"
-  shift
-  docker exec "clab-${LAB}-${host}" python3 -c "${PROBE}" measure "$@"
-}
-
-healthy_probe() {
-  local result
-  result=$(probe "$@") && [[ "${result}" =~ ^[1-9][0-9]*\ 0\ 0\.0$ ]]
-}
-
-check_measurement() { # <description> <sample file> <t0> <max percent> <max seconds>
-  local summary
-  if summary=$(python3 -c '
-import sys
-ok, bad, last = sys.stdin.read().split()
-ok, bad, last = int(ok), int(bad), float(last)
-t0, max_share, max_window = map(float, sys.argv[1:])
-if ok + bad <= 0 or min(ok, bad) < 0:
-    raise SystemExit("invalid sample counts")
-share = 100 * bad / (ok + bad)
-window = last - t0 if bad else 0
-print(f"{ok} ok / {bad} failed ({share:.1f}%), last failure {window:.1f}s" if bad else f"{ok} ok / 0 failed")
-sys.exit(0 if share < max_share and 0 <= window < max_window else 1)
-' "$3" "$4" "$5" <"$2"); then
-    pass "$1: ${summary}"
-  else
-    fail "$1: ${summary:-invalid measurement}"
-  fi
-}

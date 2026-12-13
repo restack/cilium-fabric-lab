@@ -1,0 +1,160 @@
+"""Gate fault injection and turn the netshoot streams into per-path JSON reports."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from probe import INTERVAL, TIMEOUT
+
+Sample = dict[str, Any]
+
+
+def read_samples(path: Path, *, live: bool = False) -> list[Sample]:
+    # The file can end mid-record while docker exec is writing it. Slow requests
+    # can also finish after a newer one, so completion order has no significance.
+    with path.open() as stream:
+        rows = [json.loads(line) for line in stream if not live or line.endswith("\n")]
+    return sorted(rows, key=lambda row: row["slot"])
+
+
+def wait_for_baseline(paths: list[Path], seconds: int) -> None:
+    required = list(range(round(seconds / INTERVAL)))
+    deadline = time.monotonic() + seconds + 3
+    while time.monotonic() < deadline:
+        ready = True
+        for path in paths:
+            rows = read_samples(path, live=True)
+            if any(row["error"] is not None for row in rows):
+                raise ValueError(f"{path.name}: unhealthy baseline")
+            if [row["slot"] for row in rows[: len(required)]] != required:
+                ready = False
+        if ready:
+            return
+        time.sleep(0.05)
+    raise ValueError("incomplete baseline, skipping fault injection")
+
+
+def summarize(
+    rows: list[Sample], down: float, up: float, max_percent: float, max_last: float
+) -> dict[str, Any]:
+    if not down < up:
+        raise ValueError("invalid fault timestamps")
+    phases: dict[str, list[Sample]] = {"before": [], "during": [], "after": []}
+    for row in rows:
+        start = row["started"]
+        phase = "before" if start < down else "during" if start < up else "after"
+        phases[phase].append(row)
+    stats = {}
+    for name, samples in phases.items():
+        if not samples:
+            raise ValueError(f"no samples in {name} phase")
+        failures = sum(row["error"] is not None for row in samples)
+        stats[name] = {
+            "total": len(samples),
+            "failed": failures,
+            "failure_percent": 100 * failures / len(samples),
+        }
+
+    # Use request start times, even for timeouts that finish out of order.
+    during = phases["during"]
+    last_failure = None
+    stable_from = None
+    for i in reversed(range(len(during))):
+        if during[i]["error"] is not None:
+            last_failure = during[i]["started"] - down
+            if i + 1 < len(during):
+                stable_from = during[i + 1]["started"] - down
+            break
+    return {
+        "phases": stats,
+        "last_failure_s": last_failure,
+        "success_streak_start_s": stable_from,
+        "passed": (
+            stats["before"]["failed"] == 0
+            and stats["after"]["failed"] == 0
+            and stats["during"]["failure_percent"] < max_percent
+            and (last_failure is None or (last_failure < max_last and stable_from is not None))
+        ),
+    }
+
+
+def report(args: argparse.Namespace) -> bool:
+    if args.stream.suffix != ".jsonl" or args.seconds <= 0:
+        raise ValueError("expected a JSONL stream and a positive duration")
+    rows = read_samples(args.stream)
+    count = round(args.seconds / INTERVAL)
+    if [row["slot"] for row in rows] != list(range(count)):
+        raise ValueError("missing or duplicate samples")
+    for i, row in enumerate(rows):
+        expected = rows[0]["scheduled"] + i * INTERVAL
+        if (
+            abs(row["scheduled"] - expected) > 0.001
+            or not 0 <= row["started"] - expected < INTERVAL
+        ):
+            raise ValueError(f"invalid timing at slot {i}")
+    result = summarize(rows, args.down, args.up, args.max_percent, args.max_last)
+    if result["phases"]["after"]["total"] < round(5 / INTERVAL):
+        raise ValueError("insufficient samples after port restoration")
+    data = {
+        "path": args.stream.stem,
+        "target": args.url,
+        "router": args.router,
+        "ports": args.ports,
+        "gr_seconds": args.gr,
+        "interval_s": INTERVAL,
+        "timeout_s": TIMEOUT,
+        "down": args.down,
+        "up": args.up,
+        "limits": {"failure_percent": args.max_percent, "last_failure_s": args.max_last},
+        **result,
+        "samples": rows,
+    }
+    output = args.stream.with_suffix(".json")
+    output.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
+    summary = [
+        f"{name} {p['failed']}/{p['total']} failed ({p['failure_percent']:.1f}%)"
+        for name, p in result["phases"].items()
+    ]
+    if result["last_failure_s"] is not None:
+        summary.append(f"last failure +{result['last_failure_s']:.3f}s")
+        if result["success_streak_start_s"] is not None:
+            summary.append(f"success streak from +{result['success_streak_start_s']:.3f}s")
+    print(", ".join(summary))
+    return result["passed"]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    baseline = commands.add_parser("baseline")
+    baseline.add_argument("seconds", type=int)
+    baseline.add_argument("streams", nargs="+", type=Path)
+    save = commands.add_parser("report")
+    save.add_argument("stream", type=Path)
+    save.add_argument("--seconds", type=int, required=True)
+    save.add_argument("--down", type=float, required=True)
+    save.add_argument("--up", type=float, required=True)
+    save.add_argument("--max-percent", type=float, required=True)
+    save.add_argument("--max-last", type=float, required=True)
+    save.add_argument("--url", required=True)
+    save.add_argument("--router", required=True)
+    save.add_argument("--ports", nargs="+", required=True)
+    save.add_argument("--gr", type=int, required=True)
+    args = parser.parse_args()
+    try:
+        if args.command == "baseline":
+            wait_for_baseline(args.streams, args.seconds)
+            return 0
+        return int(not report(args))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"measurement error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

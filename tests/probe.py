@@ -8,21 +8,32 @@ import json
 import socket
 import subprocess
 import sys
+import threading
 import time
-from collections import Counter
+from collections import Counter, deque
+from concurrent.futures import ThreadPoolExecutor
 
 PODINFO = "http://podinfo.demo.svc:9898/"
 TRAINER = "http://trainer.training.svc:8080/hostname"
 
 
-def request(url: str, timeout: float, *, gateway: bool = False) -> bytes | None:
+INTERVAL = 0.2
+TIMEOUT = 0.5
+
+
+def curl(url: str, timeout: float, gateway: bool) -> tuple[int, int, bytes]:
     headers = ["-H", "Host: podinfo.fabric.lab"] if gateway else []
     result = subprocess.run(
         ["curl", "-sk", "-m", str(timeout), "-w", "\n%{http_code}", *headers, url],
         stdout=subprocess.PIPE,
     )
     body, _, code = result.stdout.rpartition(b"\n")
-    return body if result.returncode == 0 and code == b"200" else None
+    return result.returncode, int(code or 0), body
+
+
+def request(url: str, timeout: float, *, gateway: bool = False) -> bytes | None:
+    rc, status, body = curl(url, timeout, gateway)
+    return body if rc == 0 and status == 200 else None
 
 
 def backend(body: bytes | None, service: str) -> str | None:
@@ -61,22 +72,56 @@ def check_service(service: str, url: str, count: int, allowed: set[str]) -> bool
     return valid
 
 
-def measure(seconds: float, url: str, clusters: set[str]) -> None:
+def measure(seconds: int, url: str, clusters: set[str]) -> None:
+    """Stream one record per scheduled request, even when several are in flight."""
+    if seconds <= 0:
+        raise ValueError("measurement duration must be positive")
     service = "edge" if clusters else "api"
     allowed = clusters or {"api"}
-    ok, bad, last = 0, 0, 0.0
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        started = time.time()
-        body = request(url, 0.5, gateway=service == "edge")
-        if backend(body, service) in allowed:
-            ok += 1
-        else:
-            bad, last = bad + 1, started
-        time.sleep(0.2)
-    if not ok + bad:
-        raise SystemExit("no HTTP samples")
-    print(ok, bad, last)
+    output = threading.Lock()
+
+    def sample(slot: int, scheduled: float) -> None:
+        started = time.monotonic()
+        if started - scheduled >= INTERVAL:
+            raise RuntimeError(f"missed probe slot {slot}")
+        started_unix = time.time()
+        rc, status, body = curl(url, TIMEOUT, service == "edge")
+        duration = time.monotonic() - started
+        name = backend(body, service)
+        error = None
+        if rc:
+            error = "timeout" if rc == 28 else "curl"
+        elif status != 200:
+            error = "http"
+        elif name not in allowed:
+            error = "backend"
+        record = {
+            "slot": slot,
+            "scheduled": scheduled,
+            "started": started,
+            "started_unix": started_unix,
+            "duration_ms": round(duration * 1000, 3),
+            "curl_exit": rc,
+            "http_status": status,
+            "backend": name,
+            "error": error,
+        }
+        with output:
+            print(json.dumps(record), flush=True)
+
+    # Three requests can overlap at a 500 ms timeout. Bound the work queue
+    # and surface missed deadlines rather than replaying a burst of requests.
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        start = time.monotonic()
+        pending = deque()
+        for slot in range(round(seconds / INTERVAL)):
+            if len(pending) == 4:
+                pending.popleft().result()
+            scheduled = start + slot * INTERVAL
+            time.sleep(max(0.0, scheduled - time.monotonic()))
+            pending.append(workers.submit(sample, slot, scheduled))
+        for task in pending:
+            task.result()
 
 
 def blocked(address: str, port: int) -> bool:
@@ -99,7 +144,7 @@ def main(args: list[str]) -> int:
     if mode == "blocked":
         return int(not blocked(params[0], int(params[1])))
     if mode == "measure":
-        measure(float(params[0]), params[1], set(params[2:]))
+        measure(int(params[0]), params[1], set(params[2:]))
         return 0
     if mode == "edge":
         return int(not check_service(mode, params[0], 1, set(params[1:])))

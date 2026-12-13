@@ -16,6 +16,53 @@ and API measurements check the HTTP status and response body. The GitOps check
 compares the complete set of Application names from the root and active
 overlays, including after the hub comes back.
 
+## Reading failover measurements
+
+Each full run prints its own directory under `tests/results/`. The directory
+name starts with a UTC timestamp. Git ignores these files. The three JSON
+reports cover the cable (`cable.json`), the public Gateway during ToR loss
+(`tor-north.json`) and the API server during the same outage (`tor-east.json`).
+Each report contains the request records, the affected ports, the configured
+public BGP restart timer, the thresholds and the verdict for that path.
+
+```bash
+# Run from the repository root, using the directory printed by just verify.
+run=tests/results/REPLACE_WITH_RUN_ID
+jq '{path, phases, last_failure_s, success_streak_start_s, passed}' "$run"/*.json
+jq '.samples[] | select(.error != null)' "$run"/cable.json
+```
+
+The client schedules a fresh curl process every 200 ms against a monotonic
+clock. Requests can overlap during the 500 ms timeout. Each record has a slot
+number, scheduled and actual start times, a Unix timestamp (`started_unix`),
+duration, curl exit code, HTTP status, backend and an error category. A null
+`error` indicates success. Missing or duplicate slots, a start delayed by a
+full interval, and incomplete windows invalidate the measurement. The raw
+`.jsonl` streams are flushed as requests finish and survive interrupted runs.
+
+The host and the containers share a monotonic clock. `down` and `up` mark
+the starts of the commands to disable and restore the ports. They include
+Docker dispatch latency. Assign each request by when it started, even if it
+finishes in another phase. Only requests starting in `[down, up)` enter the
+fault percentage. The initial baseline and the post-restore phase must
+each have zero failures.
+
+| Fault | Required baseline per path | Target hold | Failure share | Last failed start after down |
+|-------|----------------------------|-------------|---------------|------------------------------|
+| Cable | 25 requests | 40 s | < 50% | < 30 s |
+| ToR | 15 requests | 30 s | < 10% | < 5 s |
+
+A fault starts only after every path passes its baseline. At least 25 requests
+must start after the restore command. Once BGP sessions return, the client
+also makes 25 new Gateway requests (`*-restored.jsonl`).
+
+`last_failure_s` is the start of the last failed request during the fault.
+`success_streak_start_s` is the start of the consecutive successes that
+followed it through the end of the fault. Both are offsets from `down`. With
+no failures, both are null. If the last request during the fault failed,
+the second field is null and the path fails. These samples cannot establish
+the exact instant that routing converged.
+
 ## Historical results
 
 The following measurements predate these checks. The earlier verifier could

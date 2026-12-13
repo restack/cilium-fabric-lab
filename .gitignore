@@ -2,6 +2,7 @@
 .kube/
 lab/clab-*/
 lab/.fabric.clab.yml.bak
+tests/results/
 lab/*.clab.yml.bak
 
 # Secrets (shared mesh CA etc.) - never commit

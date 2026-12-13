@@ -117,7 +117,8 @@ podinfo_disabled=false
 mesh_replicas=""
 paused=()
 down_ports=()
-probe_dir=""
+probe_jobs=()
+timer=""
 restore_mesh() {
   kc "${W2}" -n kube-system scale deploy/clustermesh-apiserver --replicas="${mesh_replicas}" >/dev/null &&
     kc "${W2}" -n kube-system rollout status deploy/clustermesh-apiserver --timeout=180s >/dev/null
@@ -129,7 +130,14 @@ cleanup() {
   if [[ "${podinfo_disabled}" == true ]]; then set_podinfo_ready enable || rc=1; fi
   if [[ -n "${mesh_replicas}" ]]; then restore_mesh || rc=1; fi
   for n in "${paused[@]}"; do docker unpause "${n}" >/dev/null || rc=1; done
-  if [[ -n "${probe_dir}" ]]; then rm -rf -- "${probe_dir}"; fi
+  if [[ -n "${timer}" ]]; then
+    kill "${timer}" 2>/dev/null || true
+    wait "${timer}" 2>/dev/null || true
+  fi
+  for n in "${probe_jobs[@]}"; do
+    kill "${n}" 2>/dev/null || true
+    wait "${n}" 2>/dev/null || true
+  done
   exit "${rc}"
 }
 trap cleanup EXIT
@@ -416,17 +424,63 @@ if [[ "${QUICK}" == "false" ]]; then
   expect "${W1} <-> ${W2} ClusterMesh reconnected" cilium --context "${LAB}-${W1}" clustermesh status --wait --wait-duration 2m
 
   # ---------------------------------------------------------------------------
-  probe_dir=$(mktemp -d)
-  now() { python3 -c 'import time; print(time.time())'; }
+  mkdir -p "${ROOT}/tests/results"
+  probe_dir=$(mktemp -d "${ROOT}/tests/results/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
+  info "failover measurements: ${probe_dir}"
+  start_probe() { # <path> <host> <url> [allowed podinfo clusters...]
+    local stream="${probe_dir}/$1.jsonl" host="$2"
+    shift 2
+    : >"${stream}"
+    docker exec "clab-${LAB}-${host}" python3 -c "${PROBE}" measure "${seconds}" "$@" >"${stream}" &
+    probe_jobs+=("$!")
+  }
+
+  wait_probes() {
+    local pid failed=0
+    for pid in "${probe_jobs[@]}"; do wait "${pid}" || failed=1; done
+    probe_jobs=()
+    if (( failed )); then fail "incomplete measurement, see ${probe_dir}"; exit 1; fi
+  }
+
+  check_measurement() { # <description> <path> <url> <max percent> <max seconds>
+    local summary
+    if summary=$(python3 "${ROOT}/tests/measurement.py" report "${probe_dir}/$2.jsonl" \
+      --seconds "${seconds}" --down "${t0}" --up "${t1}" --url "$3" \
+      --max-percent "$4" --max-last "$5" --gr "${gr}" \
+      --router "${router_down}" --ports "${fault_ports[@]}"); then
+      pass "$1: ${summary}"
+    else
+      fail "$1: ${summary:-invalid measurement}"
+    fi
+  }
+
+  # A slow BGP recovery can finish after the continuous probe has stopped.
+  healthy_after_sessions() {
+    local output="${probe_dir}/$1-restored.jsonl"
+    docker exec "clab-${LAB}-client" python3 -c "${PROBE}" measure 5 "${NS[@]}" >"${output}" &&
+      jq -se '([.[].slot] | sort) == [range(25)] and all(has("error") and .error == null)' "${output}" >/dev/null
+  }
+
+  # Netshoot and the verifier use the same host monotonic clock.
+  now() { python3 -c 'import time; print(time.monotonic())'; }
   disconnect() {
     router_down="$1"
     shift
     ports "${router_down}" check "$@" || { fail "${router_down}: ports not ready ($*)"; exit 1; }
+    fault_ports=("$@")
     down_ports=("$@")
     t0=$(now)
     ports "${router_down}" down "${down_ports[@]}" || { fail "${router_down}: could not disable $*"; exit 1; }
   }
   reconnect() {
+    # BGP queries run during the fault. Count that time towards the hold.
+    python3 -c 'import sys, time
+start, duration = map(float, sys.argv[1:])
+time.sleep(max(0, start + duration - time.monotonic()))' "${t0}" "${hold}" &
+    timer=$!
+    wait "${timer}"
+    timer=""
+    t1=$(now)
     ports "${router_down}" up "${down_ports[@]}" || { fail "${router_down}: restore failed"; exit 1; }
     down_ports=()
   }
@@ -443,27 +497,29 @@ if [[ "${QUICK}" == "false" ]]; then
     -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}')
   read -r _ node _ nic leaf port shared < <(awk 'NR==FNR {p[$1]=1; next} $1=="uplink" && ($2 in p) && $3=="public"' \
     <(echo "${proxies}") <(echo "${PLAN}") | sort -k7,7nr | head -1)
-  if ! healthy_probe client 5 "${NS[@]}"; then
+  # Leave five seconds after restoration plus two seconds for setup jitter.
+  baseline=5
+  hold=40
+  seconds=$((baseline + hold + 5 + 2))
+  start_probe cable client "${NS[@]}"
+  if ! python3 "${ROOT}/tests/measurement.py" baseline "${baseline}" "${probe_dir}/cable.jsonl"; then
     fail "baseline unhealthy before cable failover - skipping measurement"
+    exit 1
+  fi
+  info "GR ${gr}s; pulling ${node}:${nic} (${leaf}:${port}, ${shared} cables on that segment)"
+  disconnect "${leaf}" "${port}"
+  reconnect
+  wait_probes
+  check_measurement "cable, GR ${gr}s" cable "${NS[0]}" 50 30
+  restored=false
+  for _ in $(seq 1 30); do
+    [[ "$(sessions "${W1}" "${node}" public)" == "$(node_field "${node}" 7)" ]] && { restored=true; break; }
+    sleep 2
+  done
+  if [[ "${restored}" == true ]] && healthy_after_sessions cable; then
+    pass "${node} public sessions re-established and traffic healthy again"
   else
-    info "GR ${gr}s; pulling ${node}:${nic} (${leaf}:${port}, ${shared} cables on that segment)"
-    probe client 40 "${NS[@]}" >"${probe_dir}/cable" &
-    loop=$!
-    sleep 3
-    disconnect "${leaf}" "${port}"
-    wait "${loop}"
-    reconnect
-    check_measurement "cable, GR ${gr}s" "${probe_dir}/cable" "${t0}" 50 30
-    restored=false
-    for _ in $(seq 1 30); do
-      [[ "$(sessions "${W1}" "${node}" public)" == "$(node_field "${node}" 7)" ]] && { restored=true; break; }
-      sleep 2
-    done
-    if [[ "${restored}" == true ]] && healthy_probe client 5 "${NS[@]}"; then
-      pass "${node} public sessions re-established and traffic healthy again"
-    else
-      fail "${node} after the cable is back: sessions restored=${restored}, check client traffic"
-    fi
+    fail "${node}: sessions restored=${restored}, check client traffic"
   fi
 
   # ---------------------------------------------------------------------------
@@ -471,56 +527,55 @@ if [[ "${QUICK}" == "false" ]]; then
   rack=$(node_field "${server}" 4)
   tor=$(awk -v r="${rack}" '$1=="leaf" && $4==r {print $2; exit}' <<<"${PLAN}")
   section "Failover: power off ToR ${tor} (${rack}: ${W1} API server and an edge node)"
-  EW=("https://${api}:6443/version")
-  if ! healthy_probe client 3 "${NS[@]}" || ! healthy_probe ops 3 "${EW[@]}"; then
+  EW="https://${api}:6443/version"
+  baseline=3
+  hold=30
+  seconds=$((baseline + hold + 5 + 2))
+  start_probe tor-north client "${NS[@]}"
+  start_probe tor-east ops "${EW}"
+  if ! python3 "${ROOT}/tests/measurement.py" baseline "${baseline}" "${probe_dir}"/tor-{north,east}.jsonl; then
     fail "baseline unhealthy before ToR failover - skipping measurement"
-  else
-    read -ra tor_ports < <(awk -v t="${tor}" '$1=="ports" && $2==t' <<<"${PLAN}" | cut -d' ' -f3-)
-    info "probing ${gw} from client and ${W1} API ${api} from ops during ${tor} port loss"
-    probe client 30 "${NS[@]}" >"${probe_dir}/north" &
-    l1=$!
-    probe ops 30 "${EW[@]}" >"${probe_dir}/east" &
-    l2=$!
-    sleep 3
-    disconnect "${tor}" "${tor_ports[@]}"
-    sleep 12
-    other=0
-    mapfile -t rack_nodes < <(awk -v r="${rack}" '$1=="node" && $4==r {print $2}' <<<"${PLAN}")
-    for n in "${rack_nodes[@]}"; do
-      c=$(node_field "${n}" 3)
-      if kc "${c}" get ciliumbgpnodeconfig "${n}" -o json | jq -e --arg down "${tor}-private" '
-        any(.status.bgpInstances[]?.peers[]?; .peeringState == "established"
-          and (.name | endswith("-private")) and .name != $down)
-      ' >/dev/null; then
-        other=$((other + 1))
-      fi
-    done
-    wait "${l1}"
-    wait "${l2}"
-    reconnect
-    check_measurement "north-south through ${gw}" "${probe_dir}/north" "${t0}" 10 5
-    check_measurement "east-west to the API server node IP ${api}" "${probe_dir}/east" "${t0}" 10 5
-    want=${#rack_nodes[@]}
-    if [[ "${other}" == "${want}" ]]; then pass "all ${want} ${rack} nodes kept a session to the other ToR"; else fail "${other}/${want} ${rack} nodes kept a session to the other ToR"; fi
-
-    restored=false
-    for _ in $(seq 1 45); do
-      up=$(vtysh "${tor}" 'show bgp vrf all summary json' 2>/dev/null \
-        | jq '[.. | objects | select(has("state")) | select(.state == "Established")] | length')
-      json="$(vtysh "${tor}" 'show bgp summary json' 2>/dev/null)"
-      fab=$(jq '[.ipv4Unicast.peers[]? | select(.state=="Established")] | length' <<<"${json}")
-      srv=0
-      for n in "${rack_nodes[@]}"; do
-        [[ "$(sessions "$(node_field "${n}" 3)" "${n}" private)" == "$(node_field "${n}" 7)" ]] && srv=$((srv + 1))
-      done
-      [[ "${fab}" == "$(awk -v l="${tor}" '$1=="router" && $2==l {print $3}' <<<"${PLAN}")" && "${srv}" == "${want}" ]] && { restored=true; break; }
-      sleep 2
-    done
-    if [[ "${restored}" == true ]] && healthy_probe client 5 "${NS[@]}"; then
-      pass "${tor} back: fabric and server sessions re-established, traffic healthy"
-    else
-      fail "${tor} back: sessions restored=${restored} (${up:-?} established), check client traffic"
+    exit 1
+  fi
+  read -ra tor_ports < <(awk -v t="${tor}" '$1=="ports" && $2==t' <<<"${PLAN}" | cut -d' ' -f3-)
+  info "probing ${gw} from client and ${W1} API ${api} from ops during ${tor} port loss"
+  disconnect "${tor}" "${tor_ports[@]}"
+  sleep 12
+  other=0
+  mapfile -t rack_nodes < <(awk -v r="${rack}" '$1=="node" && $4==r {print $2}' <<<"${PLAN}")
+  for n in "${rack_nodes[@]}"; do
+    c=$(node_field "${n}" 3)
+    if kc "${c}" get ciliumbgpnodeconfig "${n}" -o json | jq -e --arg down "${tor}-private" '
+      any(.status.bgpInstances[]?.peers[]?; .peeringState == "established"
+        and (.name | endswith("-private")) and .name != $down)
+    ' >/dev/null; then
+      other=$((other + 1))
     fi
+  done
+  reconnect
+  wait_probes
+  check_measurement "north-south through ${gw}" tor-north "${NS[0]}" 10 5
+  check_measurement "east-west to the API server node IP ${api}" tor-east "${EW}" 10 5
+  want=${#rack_nodes[@]}
+  if [[ "${other}" == "${want}" ]]; then pass "all ${want} ${rack} nodes kept a session to the other ToR"; else fail "${other}/${want} ${rack} nodes kept a session to the other ToR"; fi
+
+  restored=false
+  for _ in $(seq 1 45); do
+    up=$(vtysh "${tor}" 'show bgp vrf all summary json' 2>/dev/null \
+      | jq '[.. | objects | select(has("state")) | select(.state == "Established")] | length')
+    json="$(vtysh "${tor}" 'show bgp summary json' 2>/dev/null)"
+    fab=$(jq '[.ipv4Unicast.peers[]? | select(.state=="Established")] | length' <<<"${json}")
+    srv=0
+    for n in "${rack_nodes[@]}"; do
+      [[ "$(sessions "$(node_field "${n}" 3)" "${n}" private)" == "$(node_field "${n}" 7)" ]] && srv=$((srv + 1))
+    done
+    [[ "${fab}" == "$(awk -v l="${tor}" '$1=="router" && $2==l {print $3}' <<<"${PLAN}")" && "${srv}" == "${want}" ]] && { restored=true; break; }
+    sleep 2
+  done
+  if [[ "${restored}" == true ]] && healthy_after_sessions tor; then
+    pass "${tor} back: fabric and server sessions re-established, traffic healthy"
+  else
+    fail "${tor} back: sessions restored=${restored} (${up:-?} established), check client traffic"
   fi
 fi
 

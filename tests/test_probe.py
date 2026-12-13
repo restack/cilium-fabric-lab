@@ -2,6 +2,7 @@
 
 import errno
 import io
+import json
 import threading
 import unittest
 from contextlib import redirect_stdout
@@ -76,17 +77,32 @@ class ProbeTests(unittest.TestCase):
                 server.shutdown()
                 worker.join()
 
-    def test_timed_probe_checks_body_and_error_count(self) -> None:
+    def test_overlapping_requests_keep_their_scheduled_slots(self) -> None:
+        # Require the second request to start before the first one returns.
+        second = threading.Event()
+        replies = iter([(28, 0, b""), (0, 503, REMOTE), (0, 200, b"{}")] + [(0, 200, REMOTE)] * 2)
+
+        def slow_first(*args: object) -> tuple[int, int, bytes]:
+            reply = next(replies)
+            if reply[0] == 28:
+                self.assertTrue(second.wait(timeout=1))
+            else:
+                second.set()
+            return reply
+
         out = io.StringIO()
-        with (
-            patch.object(probe, "request", side_effect=[REMOTE, b"{}", None]),
-            patch("time.monotonic", side_effect=[0, 0, 0.2, 0.4, 0.6]),
-            patch("time.time", side_effect=[100, 101, 102]),
-            patch("time.sleep"),
-            redirect_stdout(out),
-        ):
-            probe.measure(0.5, "http://gateway/", {"c1", "c2"})
-        self.assertEqual(out.getvalue().split(), ["1", "2", "102"])
+        with patch.object(probe, "curl", side_effect=slow_first), redirect_stdout(out):
+            probe.measure(1, "http://gateway/", {"c1", "c2"})
+        rows = sorted(map(json.loads, out.getvalue().splitlines()), key=lambda row: row["slot"])
+        self.assertEqual([s["slot"] for s in rows], list(range(5)))
+        self.assertEqual([s["error"] for s in rows], ["timeout", "http", "backend", None, None])
+        self.assertEqual(rows[1]["http_status"], 503)
+        self.assertEqual(rows[0]["curl_exit"], 28)
+        for i, row in enumerate(rows):
+            self.assertAlmostEqual(row["scheduled"] - rows[0]["scheduled"], i * 0.2)
+            self.assertLess(row["started"] - row["scheduled"], 0.2)
+
+    def test_api_probe_requires_version(self) -> None:
         self.assertEqual(probe.backend(b'{"gitVersion":"v1"}', "api"), "api")
         self.assertIsNone(probe.backend(b"{}", "api"))
 

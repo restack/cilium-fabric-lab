@@ -133,6 +133,9 @@ just verify    # --quick skips resilience and link faults but still toggles podi
 just down      # remove every container of the lab
 ```
 
+A full `just verify` run saves [failover reports and individual HTTP samples](docs/05-verification.md#reading-failover-measurements)
+in a new directory under `tests/results/`. The quick run skips these measurements.
+
 Then look around:
 
 ```bash

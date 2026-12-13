@@ -23,7 +23,17 @@ done
 pass() { verdict=pass; }
 fail() { verdict=fail; }
 kc() { echo "${output}"; return "${rc}"; }
-docker() { echo "${output}"; return "${rc}"; }
+# Run the router script with only sh builtins. Simulate partial command
+# failure and a successful command that left the interface unchanged.
+docker() {
+  if (( rc )); then return "${rc}"; fi
+  local program="$5"
+  shift 5
+  PATH="" /bin/sh -c '
+    ip() { [ "$3" != broken ]; }
+    cat() { case "$1" in */stuck/*) echo 0x1;; *) echo 0x0;; esac; }
+  '"${program}" "$@"
+}
 
 output=""
 rc=0
@@ -47,29 +57,6 @@ output=$'TIMEOUT\ncommand terminated with exit code 1'
 training_blocked pod 10.10.0.1
 
 rc=0
-output="0 0 0.0"
-reject healthy_probe client 3 test
-output="10 0 0.0"
-healthy_probe client 3 test
-rc=1
-reject healthy_probe client 3 test
-check_measurement test /dev/stdin 100 10 5 <<<"91 9 104"
-[[ "${verdict}" == pass ]]
-check_measurement test /dev/stdin 100 10 5 <<<"90 10 104"
-[[ "${verdict}" == fail ]]
-check_measurement test /dev/stdin 100 10 5 <<<"91 9 105"
-[[ "${verdict}" == fail ]]
-
-# Run the router script with only sh builtins. Simulate partial command
-# failure and a successful command that left the interface unchanged.
-docker() {
-  local program="$5"
-  shift 5
-  PATH="" /bin/sh -c '
-    ip() { [ "$3" != broken ]; }
-    cat() { case "$1" in */stuck/*) echo 0x1;; *) echo 0x0;; esac; }
-  '"${program}" "$@"
-}
 ports leaf down good
 reject ports leaf down broken good
 reject ports leaf down stuck good
