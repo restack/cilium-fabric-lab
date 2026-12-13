@@ -59,9 +59,14 @@ connections. Survival of established connections remains untested.
 
 ### 6. Graceful restart vs failover time - measured
 Graceful restart lets a leaf retain routes while a Cilium agent restarts.
-That can delay withdrawal when a node or cable fails. The
-[historical Gateway probe](05-verification.md#failover-cable-and-tor)
-waited 200 ms after each request. Its results predate HTTP status checks.
+That can delay withdrawal when a node or cable fails. In the
+[fixed-rate tests](05-verification.md#cable-and-tor-port-loss), a cable
+failure on a shared segment caused 23 and 28 timeouts in two runs of 200
+Gateway requests each. The last timed-out requests started 21.1–21.9 s
+after the fault, within the 9 s hold plus 15 s restart window.
+
+The [earlier runs](05-verification.md#failover-cable-and-tor) below used
+a probe that waited 200 ms after each request and ignored HTTP status.
 
 | Failure | GR | Failed new connections | Last observed failure |
 |---------|----|------------------------|-------------------|
@@ -204,8 +209,8 @@ a ClusterMesh member:
 - workload clusters stay identical (no "special" cluster to upgrade carefully)
 - the cluster that holds admin credentials for every other cluster is not
   reachable from the internet and runs no tenant code
-- pausing `c0` stopped deployments and central metrics while both Gateways
-  still answered in the [historical run](05-verification.md#resilience-management-cluster-and-clustermesh-api-down)
+- both Gateways and the global Service [still answered](05-verification.md#clustermesh-and-hub-availability)
+  while `c0` was paused
 - `c0` is upgraded and recovered on its own schedule
 
 For hundreds of clusters, switch to pull-based agents (argocd-agent, Rancher

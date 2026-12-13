@@ -63,7 +63,7 @@ for s in m["spines"]:
 for l in m["leaves"]:
     nodes = [n for n in m["k8sNodes"] if n["rack"] == l["rack"]]
     print("router", l["name"], len(m["spines"]))
-    print("ports", l["name"], *l["allPorts"])
+    print("serverports", l["name"], *(p for p in l["allPorts"] if p not in l["fabricPorts"]))
     print("spineports", l["name"], *l["fabricPorts"])
     print("leaf", l["name"], l["loopback"], l["rack"], sum(n["edge"] for n in nodes), len(nodes))
 for r in m["racks"]:
@@ -167,6 +167,7 @@ prepare_probes() {
   read -r _ _ api server < <(awk -v c="${W1}" '$1=="apiserver" && $2==c' <<<"${PLAN}")
   rack=$(node_field "${server}" 4)
   tor=$(awk -v r="${rack}" '$1=="leaf" && $4==r {print $2; exit}' <<<"${PLAN}")
+  read -ra spine_ports < <(awk -v t="${tor}" '$1=="spineports" && $2==t' <<<"${PLAN}" | cut -d' ' -f3-)
   EW="https://${api}:6443/version"
 }
 
@@ -199,6 +200,7 @@ check_measurement() { # <description> <path> <url> <max percent> <max seconds>
   local summary
   local -a limits=(--max-percent "${4:-}" --max-last "${5:-}")
   if [[ "${UPSTREAM}" == true ]]; then limits=(--observe); fi
+  if [[ -n "${servers_up:-}" ]]; then limits+=(--servers-up "${servers_up}"); fi
   if summary=$(python3 "${ROOT}/tests/measurement.py" report "${probe_dir}/$2.jsonl" \
     --seconds "${seconds}" --down "${t0}" --up "${t1}" --url "$3" \
     "${limits[@]}" --gr "${gr}" \
@@ -217,10 +219,11 @@ disconnect() {
   ports "${router_down}" check "$@" || { fail "${router_down}: ports not ready ($*)"; exit 1; }
   fault_ports=("$@")
   down_ports=("$@")
+  servers_up=""
   t0=$(now)
   ports "${router_down}" down "${down_ports[@]}" || { fail "${router_down}: could not disable $*"; exit 1; }
 }
-reconnect() {
+end_hold() {
   # BGP queries run during the fault. Count that time towards the hold.
   python3 -c 'import sys, time
 start, duration = map(float, sys.argv[1:])
@@ -229,17 +232,19 @@ time.sleep(max(0, start + duration - time.monotonic()))' "${t0}" "${hold}" &
   wait "${timer}"
   timer=""
   t1=$(now)
+}
+reconnect() {
+  end_hold
   ports "${router_down}" up "${down_ports[@]}" || { fail "${router_down}: restore failed"; exit 1; }
   down_ports=()
+}
+snapshot() {
+  python3 "${ROOT}/tests/upstream.py" "${probe_dir}" "$1" "${tor}" "${spine_ports[@]}"
 }
 
 if [[ "${UPSTREAM}" == true ]]; then
   prepare_probes
-  read -ra spine_ports < <(awk -v t="${tor}" '$1=="spineports" && $2==t' <<<"${PLAN}" | cut -d' ' -f3-)
   section "Upstream isolation on ${tor}: ${spine_ports[*]} only"
-  snapshot() {
-    python3 "${ROOT}/tests/upstream.py" "${probe_dir}" "$1" "${tor}" "${spine_ports[@]}"
-  }
   snapshot before
   hold=30
   seconds=50
@@ -582,16 +587,18 @@ if [[ "${QUICK}" == "false" ]]; then
   section "Failover: disable all spine and server ports on ${tor} (${rack})"
   baseline=3
   hold=30
-  seconds=$((baseline + hold + 5 + 2))
+  # Allow up to ten seconds for fabric convergence before restoring server links.
+  seconds=$((baseline + hold + 10 + 5 + 2))
   start_probe tor-north client "${NS[@]}"
   start_probe tor-east ops "${EW}"
   if ! python3 "${ROOT}/tests/measurement.py" baseline "${baseline}" "${probe_dir}"/tor-{north,east}.jsonl; then
     fail "baseline unhealthy before ToR failover - skipping measurement"
     exit 1
   fi
-  read -ra tor_ports < <(awk -v t="${tor}" '$1=="ports" && $2==t' <<<"${PLAN}" | cut -d' ' -f3-)
+  read -ra server_ports < <(awk -v t="${tor}" '$1=="serverports" && $2==t' <<<"${PLAN}" | cut -d' ' -f3-)
+  (( ${#server_ports[@]} && ${#spine_ports[@]} )) || { fail "${tor}: missing ports"; exit 1; }
   info "probing ${gw} from client and ${W1} API ${api} from ops during ${tor} port loss"
-  disconnect "${tor}" "${tor_ports[@]}"
+  disconnect "${tor}" "${spine_ports[@]}" "${server_ports[@]}"
   sleep 12
   other=0
   mapfile -t rack_nodes < <(awk -v r="${rack}" '$1=="node" && $4==r {print $2}' <<<"${PLAN}")
@@ -604,7 +611,14 @@ if [[ "${QUICK}" == "false" ]]; then
       other=$((other + 1))
     fi
   done
-  reconnect
+  # Count recovery from the first restore command. Keep cleanup armed for all
+  # ports until the second stage succeeds, including on timeout or Ctrl+C.
+  end_hold
+  ports "${tor}" up "${spine_ports[@]}"
+  snapshot fabric-ready
+  ports "${tor}" up "${server_ports[@]}"
+  servers_up=$(now)
+  down_ports=()
   wait_probes
   check_measurement "north-south through ${gw}" tor-north "${NS[0]}" 10 5
   check_measurement "east-west to the API server node IP ${api}" tor-east "${EW}" 10 5

@@ -120,7 +120,7 @@ class MeasurementTests(unittest.TestCase):
             stream = Path(tmp, "cable.jsonl")
             args = argparse.Namespace(
                 stream=stream, seconds=10, down=101, up=106, max_percent=50, max_last=30,
-                observe=False,
+                observe=False, servers_up=None,
             )
             rows = samples(50)
             stream.write_text("".join(json.dumps(s) + "\n" for s in rows))
@@ -129,6 +129,28 @@ class MeasurementTests(unittest.TestCase):
             rows[12]["started"] += 0.21
             stream.write_text("".join(json.dumps(s) + "\n" for s in rows))
             with self.assertRaisesRegex(ValueError, "invalid timing"):
+                measurement.report(args)
+
+    def test_staged_restore_counts_loss_while_waiting_and_checks_final_window(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stream = Path(tmp, "tor-north.jsonl")
+            rows = samples(60, 26)  # Timeout after the spine command, before server links.
+            stream.write_text("".join(json.dumps(s) + "\n" for s in rows))
+            args = argparse.Namespace(
+                stream=stream, seconds=12, down=101, up=105, servers_up=107,
+                max_percent=10, max_last=5, observe=False, gr=15, router="leaf1a",
+                ports=["eth1", "eth11"], url="http://gateway/",
+            )
+            with redirect_stdout(io.StringIO()):
+                self.assertFalse(measurement.report(args))
+            report = json.loads(stream.with_suffix(".json").read_text())
+            self.assertEqual(report["phases"]["after"]["failed"], 1)
+            self.assertEqual(report["servers_up"], 107)
+            args.servers_up = 107.1
+            with self.assertRaisesRegex(ValueError, "insufficient samples"):
+                measurement.report(args)
+            args.servers_up = 104
+            with self.assertRaisesRegex(ValueError, "preceded"):
                 measurement.report(args)
 
     def test_missing_or_duplicate_samples_are_invalid(self) -> None:

@@ -25,6 +25,89 @@ See [failure domains](01-architecture.md#planes-and-failure-domains) for
 the limits of each test and the [recovery checklist](04-runbook.md#after-an-interrupted-verification)
 if a fault remains active.
 
+## Full suite
+
+On 2026-12-13, `just verify` ran twice against the existing lab. The
+first run passed 106 of 108 checks. The second passed **108 of 108** after
+[changing the ToR recovery sequence](#cable-and-tor-port-loss).
+The topology, fabric configs, GitOps manifests and merged Cilium values
+matched the lab's Git snapshot. Both runs reused the clusters and did not
+exercise a fresh `just up`. The lab used K3s `v1.36.7+k3s1`, Cilium `1.20.5`,
+Docker `29.9.2` and Linux `7.0.0-44-generic`.
+
+All seven nodes were Ready. Each had two private BGP sessions and each of
+the four edge nodes had two public sessions. A ToR in another rack saw two
+next hops for every node IP and PodCIDR. The external client reached both
+edge Gateways but could not connect to the sampled pod IP, the management
+API or any ops Gateway. All 33 expected Argo CD applications were Synced
+and Healthy before the hub pause and again after recovery.
+
+### ClusterMesh and hub availability
+
+Each run sent 30 requests per scenario from `c1` to the global `podinfo`
+Service. All 240 requests returned HTTP 200 and an expected cluster in the
+body. The table shows how many requests each cluster served.
+
+| Conditions | First run · `c1` | First run · `c2` | Second run · `c1` | Second run · `c2` |
+|------------|-----------------:|-----------------:|------------------:|------------------:|
+| Both clusters healthy | 18 | 12 | 13 | 17 |
+| Local backends unready | 0 | 30 | 0 | 30 |
+| Hub paused | 20 | 10 | 16 | 14 |
+| Hub paused, `c2` mesh API stopped, local backends unready | 0 | 30 | 0 | 30 |
+
+Both edge Gateways also answered while the hub was paused. Ten seconds
+after the `c2` mesh API pod disappeared, `c1` still reported all three
+agents and KVStoreMesh connected. Remote workloads stayed reachable.
+The [remote cluster outage](#remote-cluster-outage) tests what happens
+when those workloads stop responding.
+
+Only `demo` appeared in the remote namespace identities on the sampled
+`c1` agent. All 20 requests to the local `trainer` Service returned `c1`
+hostnames. A direct connection from `c1` to a `c2` training pod timed out
+while a second `c2` training pod could reach it.
+
+### Cable and ToR port loss
+
+The first run at `7664360` finished with **106 passed, 2 failed**.
+Both failures occurred **after** the command to restore `leaf1a`.
+The verifier enabled its two spine and three server ports in a single
+batch, without waiting for routes. The last Gateway timeout started
+1.905 s after that command and the last API timeout started 2.714 s
+after it. Both paths had stayed healthy throughout the 30 s fault.
+
+The second run followed the [runbook](04-runbook.md#take-a-tor-out-of-service).
+The verifier restored the spine links first. At +2.295 s both underlay
+and EVPN sessions were Established on both links, but neither VRF had its
+return route. The first sample showing both routes came at +2.980 s.
+The server ports were back up at +3.026 s. All 85 requests per path
+since the start of restoration succeeded, including 70 per path after
+the server ports came up. This was one run per recovery procedure.
+
+The table counts failed requests out of all attempts in each phase. The Gateway
+path runs from `client` to `198.19.1.10`. The API path runs from `ops`
+to `10.80.1.11:6443/version`. The cable test disabled `leaf2a:eth11`
+(`c1-w2:pub0`) on a shared segment for 40 s with a 9 s BGP hold timer
+and 15 s graceful restart.
+
+| Run | Fault and path | Before | During | From first restore command | Last failed start during fault |
+|-----|----------------|-------:|-------:|---------------------------:|-------------------------------:|
+| First | Cable, Gateway | 0/25 | 23/200 (11.5%) | 0/35 | 21.112 s |
+| First | ToR, Gateway | 0/15 | 0/150 | 4/35 | — |
+| First | ToR, API | 0/15 | 0/150 | 6/35 | — |
+| Second | Cable, Gateway | 0/25 | 28/200 (14.0%) | 0/35 | 21.909 s |
+| Second | ToR, Gateway | 0/15 | 1/150 (0.7%) | 0/85 | 0.114 s |
+| Second | ToR, API | 0/15 | 0/150 | 0/85 | — |
+
+All failures were timeouts. Both cable tests used the same procedure.
+The shared bridge stays up when one server loses its link, so route
+withdrawal can depend on BGP timers. The last failed starts fell within
+the combined 24 s window. Both rack nodes kept private BGP sessions to
+`leaf1b` during the ToR fault. All 25 additional Gateway requests after
+each BGP recovery succeeded.
+
+Run IDs were `20261213T141517Z-OAGmBT` (first) and
+`20261213T142055Z-iz1ruK` (second).
+
 ## Pull request checks
 
 [GitHub Actions](../.github/workflows/ci.yaml) runs `just ci` on pull requests
@@ -95,9 +178,17 @@ each have zero failures.
 | Cable | 25 requests | 40 s | < 50% | < 30 s |
 | ToR | 15 requests | 30 s | < 10% | < 5 s |
 
-A fault starts only after every path passes its baseline. At least 25 requests
-must start after the restore command. Once BGP sessions return, the client
-also makes 25 new Gateway requests (`*-restored.jsonl`).
+A fault starts only after every path passes its baseline. For the all-port
+test, `up` marks the first command to restore the spine links. The verifier
+polls FRR for up to 10 s with the server ports still down. It requires both
+underlay and EVPN sessions on each spine link and installed return routes
+to `client` and `ops`. It records these observations in `tor-recovery.jsonl`
+and sets `servers_up` after enabling the server ports.
+
+Every request starting from `up`, including during the wait, must succeed.
+At least 25 requests per path must start after the final ports come back.
+Once BGP sessions return, the client also makes 25 new Gateway requests
+(`*-restored.jsonl`).
 
 `last_failure_s` is the start of the last failed request during the fault.
 `success_streak_start_s` is the start of the consecutive successes that
@@ -228,9 +319,11 @@ backends during a mesh API outage. The lab returned to `0s` after the test.
 
 ## Historical results
 
-The following measurements predate these checks. The earlier verifier could
-accept a partial set of responses, count HTTP errors as successes and miss a
-failed fault injection. The numbers below have yet to be remeasured.
+The following measurements predate the [full suite](#full-suite) above.
+The earlier verifier could accept a partial set of responses, count HTTP
+errors as successes and miss a failed fault injection. Its request rate
+also slowed during timeouts. Keep these results separate from the
+fixed-rate measurements.
 
 Run on 2026-12-12 against a lab built from scratch with `just up` (management
 cluster `c0` + workload clusters `c1`, `c2`).

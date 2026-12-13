@@ -136,7 +136,12 @@ def report(args: argparse.Namespace) -> bool:
         result = summarize(rows, args.down, args.up, args.max_percent, args.max_last)
         limits = {"failure_percent": args.max_percent, "last_failure_s": args.max_last}
         ok = result["passed"]
-    if result["phases"]["after"]["total"] < round(5 / INTERVAL):
+    restored = args.up
+    if args.servers_up is not None:
+        if not args.up <= args.servers_up:
+            raise ValueError("server restoration preceded fabric restoration")
+        restored = result["servers_up"] = args.servers_up
+    if sum(row["started"] >= restored for row in rows) < round(5 / INTERVAL):
         raise ValueError("insufficient samples after port restoration")
     data = {
         "path": args.stream.stem,
@@ -181,6 +186,7 @@ def main() -> int:
     save.add_argument("--seconds", type=int, required=True)
     save.add_argument("--down", type=float, required=True)
     save.add_argument("--up", type=float, required=True)
+    save.add_argument("--servers-up", type=float)
     save.add_argument("--observe", action="store_true")
     save.add_argument("--max-percent", type=float)
     save.add_argument("--max-last", type=float)

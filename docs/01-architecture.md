@@ -51,9 +51,9 @@ The three planes use separate control paths but share the fabric and lab host.
 | ClusterMesh control plane (identities, endpoints, services) | full mesh | `clustermesh-apiserver` + KVStoreMesh in every workload cluster |
 | Data plane (pod and user traffic) | routed fabric | Cilium on every node + EVPN fabric |
 
-The table describes [verifier coverage](../tests/verify.sh). The
-[historical results](05-verification.md#historical-results) predate the
-stricter HTTP and fault checks.
+The table maps each failure to its [verifier](../tests/verify.sh).
+The [full suite results](05-verification.md#full-suite) cover the default
+run. Upstream isolation and a remote cluster outage run separately.
 
 | Scenario | Coverage | What the probe checks or what remains at risk |
 |----------|----------|-----------------------------------------------|

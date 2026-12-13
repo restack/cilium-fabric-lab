@@ -1,4 +1,4 @@
-"""Collect and verify ToR isolation evidence without changing network state."""
+"""Observe ToR isolation and recovery without changing network state."""
 
 from __future__ import annotations
 
@@ -20,7 +20,9 @@ def read(container: str, *cmd: str) -> Any:
     return json.loads(subprocess.check_output(["docker", "exec", container, *cmd], timeout=3))
 
 
-def check_leaf(leaf: dict, nodes: list[dict], state: dict, isolated: bool) -> None:
+def check_leaf(
+    leaf: dict, nodes: list[dict], state: dict, isolated: bool, *, servers_down: bool = False
+) -> None:
     """Require the planned split on the target and a healthy alternate path."""
     name = leaf["name"]
     fabric = set(leaf["fabricPorts"])
@@ -29,7 +31,7 @@ def check_leaf(leaf: dict, nodes: list[dict], state: dict, isolated: bool) -> No
         raise ValueError(f"{name}: invalid upstream port set")
     for port in fabric | servers:
         flags = state["flags"][port]
-        expected_up = port in servers or not isolated
+        expected_up = not servers_down if port in servers else not isolated
         if ("UP" in flags) != expected_up or ("LOWER_UP" in flags) != expected_up:
             raise ValueError(f"{name}:{port} unexpected admin or carrier state")
     if state["router_id"] != leaf["loopback"]:
@@ -40,7 +42,7 @@ def check_leaf(leaf: dict, nodes: list[dict], state: dict, isolated: bool) -> No
         if up != (set() if isolated else fabric):
             raise ValueError(f"{name}: unexpected {family} peers {peers}")
     for vrf in ("private", "public"):
-        expected = {n[vrf]["ip"] for n in nodes if n.get(vrf)}
+        expected = set() if servers_down else {n[vrf]["ip"] for n in nodes if n.get(vrf)}
         peers = state["sessions"].get(vrf, {}).get("ipv4Unicast", {})
         if {p for p, s in peers.items() if s == "Established"} != expected:
             raise ValueError(f"{name}: unexpected {vrf} server peers {peers}")
@@ -72,7 +74,7 @@ def leaf_state(container: str, destinations: dict[str, str]) -> dict:
         "router_id": bgp["default"]["ipv4Unicast"]["routerId"],
         "sessions": {
             vrf: {
-                family: {p: data["state"] for p, data in summary["peers"].items()}
+                family: {p: data["state"] for p, data in summary.get("peers", {}).items()}
                 for family, summary in families.items()
             }
             for vrf, families in bgp.items()
@@ -115,6 +117,26 @@ def node_state(container: str, ops: str, api: str) -> dict:
     }
 
 
+def wait_for_fabric(
+    directory: Path, container: str, leaf: dict, nodes: list[dict], destinations: dict[str, str]
+) -> None:
+    """Keep servers off this next hop until both VRFs can return probe traffic."""
+    deadline = time.monotonic() + 10
+    with (directory / "tor-recovery.jsonl").open("w") as stream:
+        while True:
+            state = leaf_state(container, destinations)
+            print(json.dumps({"time": time.monotonic(), **state}), file=stream, flush=True)
+            try:
+                check_leaf(leaf, nodes, state, isolated=False, servers_down=True)
+            except ValueError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.2)
+            else:
+                print(f"       {leaf['name']}: underlay, EVPN and both return routes ready")
+                return
+
+
 def snapshot(directory: Path, phase: str, target: str, ports: list[str]) -> None:
     model = build_model(yaml.safe_load((ROOT / "lab/plan.yaml").read_text()))
     cluster = next(c for c in model["clusters"] if c["mesh"])
@@ -126,6 +148,9 @@ def snapshot(directory: Path, phase: str, target: str, ports: list[str]) -> None
     hosts = {h["name"]: h["link"]["hostIP"] for h in model["hosts"]}
     destinations = {"private": hosts["ops"], "public": hosts["client"]}
     prefix = f"clab-{model['lab']['name']}-"
+    if phase == "fabric-ready":
+        wait_for_fabric(directory, prefix + target, leaves[0], nodes, destinations)
+        return
     states = {leaf["name"]: leaf_state(prefix + leaf["name"], destinations) for leaf in leaves}
     node = node_state(prefix + server["name"], hosts["ops"], cluster["apiServerHost"])
     record = {

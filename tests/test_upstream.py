@@ -1,6 +1,11 @@
 """The upstream test must fail closed on the wrong fault or a broken twin."""
 
+import copy
+import io
+import json
+import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -61,3 +66,38 @@ class IsolationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "spine ports"):
                     upstream.snapshot(Path("."), "before", "leaf1a", ["eth1", port])
             read.assert_not_called()
+
+    def test_fabric_recovery_waits_for_both_routes_with_servers_down(self) -> None:
+        state = self.state
+        for port in state["flags"]:
+            state["flags"][port] = ["UP", "LOWER_UP"] if port in self.leaf["fabricPorts"] else []
+        for peers in state["sessions"]["default"].values():
+            peers.update(eth1="Established", eth2="Established")
+        for vrf in ("private", "public"):
+            state["sessions"][vrf] = {}
+            state["return_routes"][vrf] = ["10.255.0.91"]
+        waiting = copy.deepcopy(state)
+        waiting["return_routes"]["private"] = []
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("upstream.leaf_state", side_effect=[waiting, state]),
+            patch("time.sleep") as sleep,
+            redirect_stdout(io.StringIO()),
+        ):
+            upstream.wait_for_fabric(Path(tmp), "tor", self.leaf, self.nodes, {})
+            sleep.assert_called_once()
+            records = Path(tmp, "tor-recovery.jsonl").read_text().splitlines()
+            self.assertEqual(len(records), 2)
+            self.assertEqual(json.loads(records[-1])["return_routes"], state["return_routes"])
+        state["flags"]["eth21"] = ["UP", "LOWER_UP"]
+        with self.assertRaisesRegex(ValueError, "eth21"):
+            upstream.check_leaf(self.leaf, self.nodes, state, isolated=False, servers_down=True)
+
+    def test_fabric_timeout_aborts_recovery(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("upstream.leaf_state", return_value=self.state),
+            patch("time.monotonic", side_effect=[0, 10, 10]),
+            self.assertRaises(ValueError),
+        ):
+            upstream.wait_for_fabric(Path(tmp), "tor", self.leaf, self.nodes, {})

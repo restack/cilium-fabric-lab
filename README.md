@@ -21,47 +21,40 @@ after day 0. One plan renders every switch, node and Helm config, and
 
 ## Recorded results
 
-**A ToR can still answer its servers after losing both spine links.** In
-[one 30-second isolation test](docs/05-verification.md#tor-upstream-isolation)
-on 2026-12-13, 54/150 new Gateway requests and 71/150 API requests timed
-out. The isolated ToR remained eligible for host ECMP.
+On 2026-12-13, the [full suite](docs/05-verification.md#full-suite) passed
+**108/108 checks** on the running lab after a change to ToR recovery.
+The checks allow bounded losses during link faults. They require every
+request to succeed from the first restore command onward.
 
-**A 30 s ClusterMesh cache TTL did not give 30 s failover.** With all `c2`
-nodes paused, `c1` detected the disconnect after 106 s. It dropped the remote
-service around 137 s after the pause. All 216 subsequent requests before
-resume succeeded locally. With the default `0s`, timeouts continued through
+**Restoring a ToR can interrupt traffic.** Bringing all five data ports
+on `leaf1a` back in one batch caused two checks to fail in the first run.
+On the second run the verifier restored the spine links, waited for return
+routes in both VRFs and then enabled the server ports.
+
+| [ToR recovery](docs/05-verification.md#cable-and-tor-port-loss) | Gateway timeouts | API timeouts |
+|---|---:|---:|
+| All ports together | 4/35 | 6/35 |
+| Spine links first, server links after routes returned | 0/85 | 0/85 |
+
+**One broken cable caused more timeouts than losing all ports on a ToR.**
+On a shared segment, 11.5–14.0% of new Gateway requests timed out over
+40 s. The last failed requests started 21.1–21.9 s after the cut. With all
+data ports down on `leaf1a` for 30 s, the two runs recorded zero and one
+Gateway timeout in 150 attempts each.
+
+**Losing only the spine links left the ToR eligible for host ECMP.** In a
+[separate 30 s test](docs/05-verification.md#tor-upstream-isolation),
+the server links stayed up. During isolation, 54/150 Gateway requests
+and 71/150 API requests timed out.
+
+**ClusterMesh failover depends on what failed.** With local backends unready,
+[`c2` served all 30 requests](docs/05-verification.md#clustermesh-and-hub-availability)
+even with the hub and the `c2` mesh API down. In a separate experiment
+with all `c2` nodes paused and a 30 s cache TTL, `c1` detected the disconnect
+after 106 s and dropped the remote service around 137 s after the pause.
+All 216 subsequent requests before resume succeeded locally. With the
+default `0s`, timeouts continued through
 the last second of the [180-second test](docs/05-verification.md#remote-cluster-outage).
-
-### Earlier full runs
-
-The last recorded full run started from a lab built from scratch with `just up`
-on 2026-12-12. It predates the [stricter verification checks](docs/05-verification.md).
-The previous verifier could pass partial ClusterMesh results and count HTTP
-errors as successful connections. A fresh lab run is pending.
-
-```text
-$ just verify
-...
-108 passed, 0 failed
-```
-
-The run logs were summarized as follows in the original report.
-
-- **A ToR loses all data links.** Every data port of `leaf1a` goes down, taking one uplink
-  from the c1 API server and from an edge node. 0-1 of ~145 new connections
-  to the public Gateway failed, none of 144 to the API server's node IP, and
-  every node of the rack kept its session to the other ToR.
-- **One cable is pulled.** 12-13% of new connections failed for 21-23 s,
-  bounded by the BGP hold time plus graceful restart, against 18-31% before
-  the nodes were dual-homed.
-- **Isolation.** The external client has no route to pod IPs, node IPs,
-  internal LB IPs or the management cluster, and VRF public carries no
-  private prefix.
-- **ClusterMesh.** With local backends unready, the global Service returned
-  responses from `c2`, including while `c0` was paused and the `c2` mesh API
-  was down. The remote workloads were still running and reachable.
-- **GitOps.** 33 Argo CD applications are Synced and Healthy, Cilium included
-  on every cluster.
 
 ## How it fits together
 

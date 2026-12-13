@@ -166,7 +166,7 @@ node needs two private links and each edge node also needs two public links.
 
 ## Take a ToR out of service
 
-The [all-port test](05-verification.md#failover-cable-and-tor) drops both
+The [all-port test](05-verification.md#cable-and-tor-port-loss) drops both
 server and spine links. Shutting only spine links or BGP sessions can leave
 the ToR eligible for static ECMP on servers. Plan for possible packet loss.
 The separate [`just verify --upstream` experiment](05-verification.md#tor-upstream-isolation)
@@ -180,8 +180,17 @@ and the workload API.
    work. Check that hosts see carrier loss and traffic passes through the
    twin before disconnecting the spines. Never set a node NIC administratively
    down, as this can remove its static routes.
-3. Restore the spine links first. Check underlay, EVPN and VRF routes before
-   enabling the server ports. Recheck both ToRs, BGP peers and traffic.
+3. Restore the spine links first. Check both underlay and EVPN sessions.
+   In the [staged recovery run](05-verification.md#cable-and-tor-port-loss)
+   both sessions were Established before the return routes appeared.
+   Check the routes to `client` and `ops` before enabling server ports.
+   Recheck both ToRs, BGP peers and traffic.
+
+   ```bash
+   just lab vtysh leaf1a "show bgp summary"
+   just lab vtysh leaf1a "show ip route vrf public 203.0.113.10"
+   just lab vtysh leaf1a "show ip route vrf private 10.89.0.10"
+   ```
 
 ## Compare ClusterMesh cache settings
 
