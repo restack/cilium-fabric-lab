@@ -17,6 +17,10 @@ and API measurements check the HTTP status and response body. The GitOps check
 compares the complete set of Application names from the root and active
 overlays, including after the hub comes back.
 
+See [failure domains](01-architecture.md#planes-and-failure-domains) for
+the limits of each test and the [recovery checklist](04-runbook.md#after-an-interrupted-verification)
+if a fault remains active.
+
 ## Pull request checks
 
 [GitHub Actions](../.github/workflows/ci.yaml) runs `just ci` on pull requests
@@ -104,7 +108,7 @@ cluster `c0` + workload clusters `c1`, `c2`).
 Host: Intel Core Ultra 9 285K, 128 GB, Ubuntu 24.04, kernel 7.0.0-44, Docker 29.9,
 containerlab 0.78.
 
-## `just verify` - 108 passed, 0 failed
+### `just verify` - 108 passed, 0 failed
 
 Two full runs after the dual-ToR change: one on a lab where the `devices`
 fix (finding #12) was rolled out through Argo CD, one on a lab built from
@@ -136,9 +140,9 @@ scratch with it. Both 108/108; ranges below cover both.
 | Hubble | `hubble observe` | flows returned |
 | Mesh sharing | Only global namespaces exported; local `training` stays local and isolated | see below |
 | Resilience | `c0` paused, then c2's `clustermesh-apiserver` stopped | see below |
-| Failover | One cable pulled; one ToR powered off | see below |
+| Failover | One cable pulled, then all data ports on one ToR disabled | see below |
 
-## ClusterMesh namespace sharing
+### ClusterMesh namespace sharing
 
 `clustermesh.defaultGlobalNamespace: false`, only `demo` annotated global,
 `training` local with a cluster-local `CiliumNetworkPolicy`:
@@ -158,7 +162,7 @@ scratch with it. Both 108/108; ranges below cover both.
 Local namespaces are hidden, not unreachable: on a natively routed fabric
 isolation needs a policy.
 
-## Resilience: management cluster and ClusterMesh API down
+### Resilience: management cluster and ClusterMesh API down
 
 `docker pause` on `c0-cp` (Argo CD, VictoriaMetrics, Grafana frozen), then
 `clustermesh-apiserver` in c2 scaled to zero (pod and endpoints gone):
@@ -171,18 +175,14 @@ isolation needs a policy.
 | `c0` down + c2 mesh API down for 3+ min | c1 -> global service | 15 c1 / 15 c2 |
 | after restore | Argo CD applications, ClusterMesh | all Synced/Healthy again; c1 <-> c2 reconnected |
 
-Notes:
+`c1` still reported `c2` as connected for over two minutes after the mesh API
+pod disappeared. The current script waits for pod deletion, sleeps 10 seconds
+and logs the mesh status before probing. It does not wait for a confirmed
+disconnect or measure cache expiry. The remote pods stayed reachable
+throughout. A full `c2` outage or partition could leave unreachable backends
+in the cache indefinitely with the default `clustermesh.cacheTTL: 0s`.
 
-- The management plane is not on any traffic path, so losing it only pauses
-  deployments, drift repair and central metrics.
-- c1's KVStoreMesh kept reporting c2 as connected for over two minutes after
-  c2's API pod disappeared: a deleted pod sends no FIN, so the loss is only
-  detected when the etcd session times out. During that time (and after it,
-  since `clustermesh.cacheTTL` is `0s`, i.e. never revoked) c1 keeps using the
-  last known c2 endpoints. What stops is propagation of *changes* in c2 (new
-  pods, scaled services) until the API is back.
-
-## Failover: cable and ToR
+### Failover: cable and ToR
 
 The original client probe waited 200 ms after each HTTP request to the c1 edge Gateway
 (`198.19.1.10`, two edge proxies, ETP=Local). Failures are pulled at the ToR
@@ -191,17 +191,16 @@ optic or switch looks like to the node: carrier is lost, routes stay.
 
 | Event | Failed new connections | Last failure after the event |
 |-------|------------------------|------------------------------|
-| ToR `leaf1a` powered off (all ports down): rack1 = c1 API server + edge node c1-w1 | north-south 0-1 of ~145; east-west (ops -> c1 API node IP) 0 of 144 | <= 0.1 s |
+| All spine and server ports down on `leaf1a` (rack1, c1 API server and edge node c1-w1) | north-south 0-1 of ~145, east-west (ops -> c1 API node IP) 0 of 144 | <= 0.1 s |
 | One cable, edge node `c1-w2:pub0`, ToR segment shared with another node, GR 15 s | 12-13% | 21.3-23.2 s |
 | One cable, edge node `c1-w1:pub0`, the only cable on that ToR segment, GR 15 s | 0 of 196 | - |
 | Before dual ToR: single-homed node loses `pub0`, GR 15 s | 18-31% | 21.2-23.8 s |
 | Before dual ToR: same, GR off | 5-8% | 7.8-8.6 s |
 
-- **A whole ToR is the easy case.** The spines see the links go down and drop
-  that ToR from every ECMP group at once; the nodes see carrier loss and stop
-  using that next hop (`ignore_routes_with_linkdown=1`). The rack keeps
-  working through its other ToR, BGP sessions to it stay up, and the API
-  server's node IP stays reachable through the per-node `/32`.
+- **All ports down.** Both spines and servers see carrier loss. The nodes
+  skip that next hop (`ignore_routes_with_linkdown=1`). The test leaves the
+  router container running and does not cover upstream isolation with live
+  server ports or the survival of existing TCP connections.
 - **A single cable is bounded by BGP timers.** The ToR's segment (a bridge)
   stays up while other servers are on it, so the ToR only notices when the
   hold time (9 s) expires and then keeps the routes for the graceful-restart
@@ -209,13 +208,12 @@ optic or switch looks like to the node: carrier is lost, routes stay.
   12-13% here, against 18-31% when the node had no second path.
 - **When the cable is the only one on the segment**, the bridge goes down with
   it, the next hop becomes unreachable and the ToR withdraws the routes
-  immediately. Routed (non-bridged) server ports on real switches behave the
-  same way, which removes the timer-bound window without BFD.
+  immediately in this lab.
 
-## Changing a BGP peer config through Git
+### Changing a BGP peer config through Git
 
 Toggling `gracefulRestart` in the `CiliumBGPPeerConfig` (Argo CD sync) resets
-every session of every node at once. Client probe every 200 ms during the sync:
+the sessions using that config. The original probe reported these results.
 
 | Sessions being reset had GR | Failed new connections |
 |-----------------------------|------------------------|

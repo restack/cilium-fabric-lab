@@ -41,8 +41,8 @@ Cilium's BGP control plane advertises only; it never imports routes. With
 `autoDirectNodeRoutes: false` the node still needs a path to every remote
 PodCIDR (pitfall 1 in the design goals). Each node carries a
 single static aggregate (`10.64.0.0/10`, ECMP over both ToRs); the fabric
-holds the specifics. Node-to-node and API reachability therefore never depend
-on Cilium, which is what makes it safe to let Argo CD manage Cilium.
+holds the specifics. Rack prefixes give Argo CD a path to the spoke API
+node IPs even before Cilium advertises their individual routes.
 
 These routes must be owned by the host network manager (systemd-networkd,
 netplan): the kernel drops routes through an interface when it is set
@@ -53,30 +53,27 @@ routes and only marks the next hop dead (`ignore_routes_with_linkdown=1`), so
 traffic moves to the other ToR and comes back by itself.
 
 ### 5. Maglev consistent hashing - done
-With ECMP, a node failure re-hashes flows to other nodes. Maglev makes every
-node pick the same backend for a given flow, so surviving connections land on
-the same backend after the re-hash (matters for `externalTrafficPolicy: Cluster`).
+When ECMP re-hashes a flow to another node, Maglev helps preserve backend
+selection if both nodes have the same backend set. The lab probes new
+connections. Survival of established connections remains untested.
 
 ### 6. Graceful restart vs failover time - measured
-Graceful restart keeps leaf routes while a cilium-agent restarts, which happens
-on every Cilium upgrade, and makes peer-config changes nearly hitless. The
-cost shows up when a node or a single cable really fails. Measured (new
-connection every 200 ms to a Gateway with two edge proxies):
+Graceful restart lets a leaf retain routes while a Cilium agent restarts.
+That can delay withdrawal when a node or cable fails. The
+[historical Gateway probe](05-verification.md#failover-cable-and-tor)
+waited 200 ms after each request. Its results predate HTTP status checks.
 
-| Failure | GR | Failed new connections | Reconverged after |
+| Failure | GR | Failed new connections | Last observed failure |
 |---------|----|------------------------|-------------------|
 | Single-homed node loses its public uplink (before #27) | 15 s (default) | 18-31% | ~22 s (hold 9 s + restart 15 s) |
 | Same | off | 5-8% | ~8 s (hold time) |
-| Dual-homed node loses one of its two public cables | 15 s | 12-13% | 21-23 s |
-| A whole ToR powers off | 15 s | 0-1 of ~145 | <= 0.1 s (spines and nodes see link down; GR not involved) |
+| Dual-homed node loses a public cable on a shared segment | 15 s | 12-13% | 21-23 s |
+| All server and spine ports on one ToR go down | 15 s | 0-1 of ~145 | <= 0.1 s |
 
-Changing a `CiliumBGPPeerConfig` resets every session at once: 1 failed
-request with GR, a ~1.6 s full outage without. Default stays at 15 s because
-Cilium is upgraded often; tune it with `cilium.bgpGracefulRestartSeconds` in
-the plan. BFD is not available in Cilium's BGP control plane, so faster
-detection needs physical link-down on the leaf port (routed server ports on
-real switches; measured 0 failures when the cable was the only one on its
-segment) or a shorter hold time.
+The peer config change recorded 1 failed request with GR and 4 without.
+The lab keeps `cilium.bgpGracefulRestartSeconds` at 15 s to cover agent
+restarts. When the only cable on a segment failed, the bridge itself went
+down and the probe recorded no failures.
 
 ### 7. Weighted ECMP - option
 ECMP is per next hop: a leaf with one node gets the same share as a leaf with
@@ -175,8 +172,9 @@ Node provisioning only disables the built-in CNI and kube-proxy (K3s:
 1. Helmfile installs Cilium and the fabric BGP resources (Argo CD needs a CNI).
 2. Argo CD adopts the same releases from the same values files.
 3. Every later change is a Git commit; per-cluster version pins allow canaries.
-4. Helmfile remains the break-glass path. Spokes are reached over node IPs, so
-   the hub can always repair a spoke's Cilium.
+4. Roll back via Git while the hub reconciles. Helmfile remains the
+   [break-glass path](04-runbook.md#break-glass-argo-cd-unavailable-or-a-bad-cilium-change)
+   when reconciliation has stopped.
 
 Measured: adoption kept every resource but rolled the agents once, because
 Helmfile rendered with Helm 3.19 and Argo CD 3.6 renders with Helm 4.3.3
@@ -206,8 +204,8 @@ a ClusterMesh member:
 - workload clusters stay identical (no "special" cluster to upgrade carefully)
 - the cluster that holds admin credentials for every other cluster is not
   reachable from the internet and runs no tenant code
-- losing `c0` stops deployments and central metrics, never user traffic or
-  cross-cluster traffic (verified: [05-verification.md](05-verification.md))
+- pausing `c0` stopped deployments and central metrics while both Gateways
+  still answered in the [historical run](05-verification.md#resilience-management-cluster-and-clustermesh-api-down)
 - `c0` is upgraded and recovered on its own schedule
 
 For hundreds of clusters, switch to pull-based agents (argocd-agent, Rancher
@@ -275,16 +273,14 @@ no bond, no MLAG and no peer link between the ToRs.
   L2 domain and its own BGP sessions. A ToR can be upgraded, rebooted or
   replaced without coordinating with its twin; there is no MLAG split-brain
   and no LACP state to keep in sync.
-- **Failure handling is plain routing.** A dead ToR is detected by the spines
-  (link down, BFD) and removed from every ECMP group within a second. On the
-  node a lost carrier marks that next hop dead at once
-  (`ignore_routes_with_linkdown=1`); `fib_multipath_use_neigh=1` also skips a
-  next hop whose neighbor stopped answering.
-- **Per-cable failure is still bounded by BGP timers.** When only one cable
-  dies, the ToR at the other end notices when the hold time expires and then
+- **Nodes use local link and neighbor state.** The host skips a next hop
+  after carrier loss (`ignore_routes_with_linkdown=1`) and considers the
+  existing neighbor entry (`fib_multipath_use_neigh=1`). Both can look healthy
+  when the ToR loses only its spine links. This case remains untested.
+- **Shared segments can delay withdrawal.** When only one cable on a shared
+  bridge fails, the ToR notices when the hold time expires and then
   keeps the routes for the graceful-restart time (#6). Cilium has no BFD.
-  Traffic the fabric hashes to that ToR is lost until then; traffic hashed to
-  the other ToR is not affected.
+  Flows that use the broken cable can fail during that window.
 - **Cost:** two ToR ports per server and VRF instead of one bond, and every
   rack needs two ToRs (the border rack included). In return the ToRs can be
   simpler fixed-config L3 switches.

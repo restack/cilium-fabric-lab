@@ -37,7 +37,7 @@ cluster per application.
 | Workload | Shape | Why |
 |----------|-------|-----|
 | Training | One large GPU cluster per GPU pod (group of racks on one high-speed fabric) | Gang-scheduled jobs need many GPUs at once; NCCL/RDMA traffic must stay inside one fabric and one cluster |
-| Inference | The same deployment in two or more clusters (zones or regions), joined by the ClusterMesh or a global LB | Availability first: a cluster can fail or be upgraded while the other serves |
+| Inference | The same deployment in two or more clusters (zones or regions) | To survive a cluster outage, test both removal of unreachable backends and client routing to a healthy Gateway |
 | Batch across clusters | Dispatch jobs to whichever cluster has capacity (e.g. Kueue MultiKueue) | Recovers some of the utilization lost by splitting |
 
 ### Training clusters and the compute fabric
@@ -152,7 +152,7 @@ every cluster, more headroom in the mesh-wide identity space (about 65,000 with
 
 | Namespace | Global | Reason |
 |-----------|--------|--------|
-| `inference` | yes | Model endpoints in both clusters behind a global service (load sharing, failover) |
+| `inference` | yes | Model endpoints in both clusters behind a global Service for load sharing and local readiness failover |
 | Callers of inference (`app`, API gateway) | yes | Rule 1: both ends |
 | Shared data services (feature store online store, model registry) | only if called from another cluster | Per service, only when needed |
 | `training` | no | Jobs stay inside one cluster; GPU traffic never crosses clusters |

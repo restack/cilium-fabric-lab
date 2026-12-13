@@ -38,13 +38,12 @@ per-cluster Cilium values and the Argo CD cluster list from it.
   `clustermesh-apiserver`, the others connect to it. There is no hub.
 - **Data never goes through either**: pod-to-pod traffic is routed by the fabric.
 
-`c0` has no north-south NIC, so it is unreachable from the internet by
-construction, and it stays out of the ClusterMesh so workload state (identities,
-endpoints, services) and workload failures never reach it.
+`c0` has no public uplinks. It stays out of the ClusterMesh, so it does
+not import workload identities, endpoints or services through the mesh.
 
 ## Planes and failure domains
 
-Three planes fail independently:
+The three planes use separate control paths but share the fabric and lab host.
 
 | Plane | Shape | Lives in |
 |-------|-------|----------|
@@ -52,16 +51,29 @@ Three planes fail independently:
 | ClusterMesh control plane (identities, endpoints, services) | full mesh | `clustermesh-apiserver` + KVStoreMesh in every workload cluster |
 | Data plane (pod and user traffic) | routed fabric | Cilium on every node + EVPN fabric |
 
-What keeps working when something fails:
+The table describes [verifier coverage](../tests/verify.sh). The
+[historical results](05-verification.md#historical-results) predate the
+stricter HTTP and fault checks.
 
-| Failure | Stops | Keeps working |
-|---------|-------|---------------|
-| `c0` (management cluster) down | Deployments, drift repair, central metrics and dashboards | All user traffic, cross-cluster traffic, ClusterMesh, each cluster's own Cilium and BGP |
-| One cluster's `clustermesh-apiserver` down | New updates from that cluster (new pods, new services) | Traffic to remote endpoints already known: every cluster's KVStoreMesh keeps a cached copy (`clustermesh.cacheTTL: 0s`, never revoked). The loss itself is only noticed when the etcd session times out (minutes) |
-| A whole workload cluster down | Its own services | The other cluster; global services fail over to the surviving cluster's backends |
-| One ToR down (power, crash, reboot) | At most a request in flight (0-1 of ~145 measured): the spines drop it from every ECMP group, nodes stop using the dead next hop | Every node of the rack through the other ToR (node IPs, PodCIDRs, LB IPs) |
-| One cable down (ToR alive) | Flows the fabric hashes to that ToR for that node, until the ToR withdraws its routes (hold time + graceful restart) | The same node through its other cable; every other node |
-| Cilium broken on a cluster | That cluster's pod networking | Node and API reachability (static routes, node IPs), so `c0` can still repair it |
+| Scenario | Coverage | What the probe checks or what remains at risk |
+|----------|----------|-----------------------------------------------|
+| Local `c1` podinfo backends unready | Quick and full | All 30 requests from `c1` must reach healthy `c2` backends. Both clusters remain up. |
+| `c0` paused | Full | Both edge Gateways must respond and the global Service must still use both clusters while GitOps and monitoring pause. |
+| `c2` mesh API scaled to zero while `c0` is paused | Full | With local backends unready, `c1` must still reach known `c2` pods. Those pods and their routes remain available. |
+| One public cable down | Full | New Gateway requests during route withdrawal. On a shared bridge the hold and graceful-restart timers can delay withdrawal. |
+| All data ports on `leaf1a` down | Full | New Gateway and API requests, plus private BGP sessions to the twin. Both servers and spines see link loss. |
+| Entire remote workload cluster down | Untested | The surviving cluster may still send global Service traffic to unreachable backends. |
+| Network partition between workload clusters | Untested | The mesh connection and pod routes can fail independently. A connected mesh cannot prove pod reachability. |
+| Both spine links down, server links up | Untested | A ToR that still answers ARP may remain a static ECMP next hop even when it cannot forward off-rack traffic. |
+
+The workload clusters inherit Cilium's `clustermesh.cacheTTL: 0s` default.
+After a mesh disconnect, cached remote service information has no automatic
+expiry. A nonzero TTL would remove stale backends after a sustained
+disconnect, including healthy pods during a mesh API outage. It cannot
+detect a partition that affects only pod traffic.
+
+Each edge Gateway also has its own IP. The lab has no mechanism to redirect
+clients from a failed Gateway IP to the other cluster's IP.
 
 Why the mesh scales: without KVStoreMesh every agent on every node opens a
 session to every remote cluster (nodes x clusters). With it, one cache per
@@ -73,10 +85,6 @@ PodCIDRs and a shared CA. With many clusters, export only the namespaces that
 need it (`clustermesh.defaultGlobalNamespace: false`) and consider a partial
 mesh (region or tenant groups); see
 [06-multi-cluster-guidelines.md](06-multi-cluster-guidelines.md).
-
-Measured in [05-verification.md](05-verification.md): with `c0` paused and
-`c2`'s `clustermesh-apiserver` stopped, users were still served by both edge
-Gateways and `c1` still reached `c2` backends from its cache.
 
 ## Fabric
 
@@ -114,8 +122,9 @@ sent back to servers.
 ```
 
 - **Dual-homed, routed, no bond.** Each uplink is a plain L3 link to one ToR
-  with its own BGP session. Traffic is ECMP in both directions; losing a ToR
-  or a cable only removes one next hop (design decisions #27).
+  with its own BGP session. Traffic is ECMP in both directions. Carrier loss
+  removes a host next hop from use. The fabric may take longer to withdraw
+  the route (design decisions #27).
 - **The node IP belongs to no link.** It sits on the dummy `node0` and, as a
   `/32`, on every private uplink; Cilium announces it as a `/32` to both ToRs.
   Sessions run from a separate link address because FRR refuses a `/32` whose
@@ -151,7 +160,7 @@ sent back to servers.
 | `ipv4NativeRoutingCIDR` | `10.64.0.0/10` | The whole private world (PodCIDRs, node IPs, LB IPs, ops): never masqueraded, so return traffic follows per-node routes on both ToRs |
 | `bpf.datapathMode` | `netkit` | Pod egress stays in the pod netns (kernel >= 6.8) |
 | `bpf.masquerade` | `true` | BPF host routing |
-| `loadBalancer.algorithm` | `maglev` | Same backend choice on every node, so ECMP re-hashing does not break flows |
+| `loadBalancer.algorithm` | `maglev` | Consistent backend selection across nodes with the same backend set |
 | `loadBalancer.acceleration` | `best-effort` | XDP where the driver supports it |
 | `bgpControlPlane.enabled` | `true` | BGP v2 API |
 | `gatewayAPI.enabled` | `false` | North-south L7 is Envoy Gateway (see design decisions) |
@@ -220,8 +229,8 @@ and routes (see the clusters diagram at the top).
   plus the cluster's own name (`c0` holds Argo CD routes, metrics, Grafana).
 - App files may carry `@@key@@` tokens; the ApplicationSet substitutes the
   cluster's `globals` from `platform/gitops/clusters.yaml`.
-- Spoke clusters are reached on their API server node IP across VRF private,
-  which does not depend on Cilium LB IPs or BGP. A broken Cilium on a spoke can
-  always be fixed from the hub.
+- The hub targets spoke API server node IPs over VRF private. Static host
+  routes and rack prefixes provide a path independent of Cilium LB IPs.
+  Recovery still requires a working fabric, hub and spoke API.
 - Git is served inside the fabric (`git`, soft-serve) because the target IDC is
   air-gapped; `just platform publish` pushes the working tree there.

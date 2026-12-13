@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/readme/hero.svg" width="100%" alt="Cilium Fabric Lab: the frontend fabric of a GPU data center, built, broken and measured on one host. Two spines and four racks with a ToR pair each; every Kubernetes node has an uplink to both ToRs of its rack, so powering off one ToR leaves the rack running on the other. 108 of 108 checks passed on a lab built from scratch.">
+  <img src="./assets/readme/hero.svg" width="100%" alt="Cilium Fabric Lab models a GPU data center frontend on one host. Two spines connect four racks. Each node has uplinks to both ToRs in its rack. The test disables the server and spine ports on leaf1a and measures new requests through the remaining paths.">
 </p>
 
 <p align="center">
@@ -17,9 +17,9 @@ Kubernetes nodes dual-homed to both ToRs with plain L3 ECMP, Cilium 1.20
 announcing node IPs, PodCIDRs and LB IPs over BGP, a ClusterMesh between the
 workload clusters, and a management cluster whose Argo CD owns everything
 after day 0. One plan renders every switch, node and Helm config, and
-`just verify` proves the result by breaking it.
+`just verify` measures how the lab handles faults.
 
-## Proof
+## Recorded results
 
 The last recorded full run started from a lab built from scratch with `just up`
 on 2026-12-12. It predates the [stricter verification checks](docs/05-verification.md).
@@ -34,7 +34,7 @@ $ just verify
 
 The run logs were summarized as follows in the original report.
 
-- **A ToR powers off.** Every port of `leaf1a` goes down, taking one uplink
+- **A ToR loses all data links.** Every data port of `leaf1a` goes down, taking one uplink
   from the c1 API server and from an edge node. 0-1 of ~145 new connections
   to the public Gateway failed, none of 144 to the API server's node IP, and
   every node of the rack kept its session to the other ToR.
@@ -44,17 +44,16 @@ The run logs were summarized as follows in the original report.
 - **Isolation.** The external client has no route to pod IPs, node IPs,
   internal LB IPs or the management cluster, and VRF public carries no
   private prefix.
-- **ClusterMesh.** A global service spreads over both workload clusters,
-  fails over 30/30 when the local backends go unready, and keeps working with
-  the management cluster paused and one ClusterMesh API down. Only annotated
-  namespaces are shared.
+- **ClusterMesh.** With local backends unready, the global Service returned
+  responses from `c2`, including while `c0` was paused and the `c2` mesh API
+  was down. The remote workloads were still running and reachable.
 - **GitOps.** 33 Argo CD applications are Synced and Healthy, Cilium included
   on every cluster.
 
 ## How it fits together
 
 <p align="center">
-  <img src="./assets/readme/phases.svg" width="100%" alt="lab/plan.yaml renders phase 0, the containerlab fabric with FRR ToR pairs and dual-homed K3s nodes, and phases 1 and 2, Helmfile on day 0 and Argo CD after that. just verify runs 108 checks and breaks the fabric on purpose: it pulls a cable and powers off a ToR, then measures what users lose.">
+  <img src="./assets/readme/phases.svg" width="100%" alt="lab/plan.yaml drives containerlab, Helmfile and Argo CD. just verify measures new connections during cable and ToR port failures.">
 </p>
 
 `lab/plan.yaml` holds addresses, ASNs, racks, versions and toggles.
@@ -72,9 +71,9 @@ Each Kubernetes node:
 | `prv0`, `prv1` | VRF private on ToR a / b | PodCIDR and internal LB IPs; every node |
 | `pub0`, `pub1` | VRF public on ToR a / b | Public LB IPs; edge nodes only |
 
-Data routes are ECMP over both ToRs, so losing a ToR or a cable only removes
-a next hop. [docs/01-architecture.md](docs/01-architecture.md) has the full
-topology and the traffic paths.
+Nodes use static ECMP over both ToRs. A ToR cut off from its spines may
+still look healthy to the host. That case, a whole workload cluster outage
+and a network partition remain [untested](docs/01-architecture.md#planes-and-failure-domains).
 
 ## Scope
 
@@ -126,11 +125,13 @@ combine.
 You need Docker, containerlab >= 0.78, just, helm 3, helmfile 1.x, kubectl,
 cilium-cli, jq and python3 with PyYAML and Jinja2, on Linux >= 6.8 (netkit).
 
+**`just up` rebuilds the entire lab**, including any running clusters. Save
+state first. For ongoing changes, see the [runbook](docs/04-runbook.md).
+
 ```bash
 just test      # offline plan, topology and verifier tests
 just up        # fabric -> K3s -> Cilium/BGP -> Argo CD -> platform (~10 min)
 just verify    # --quick skips resilience and link faults but still toggles podinfo readiness
-just down      # remove every container of the lab
 ```
 
 Run [`just ci`](docs/05-verification.md#pull-request-checks) to reproduce
@@ -139,7 +140,7 @@ the PR checks without deploying the lab. Helm needs network access to fetch char
 A full `just verify` run saves [failover reports and individual HTTP samples](docs/05-verification.md#reading-failover-measurements)
 in a new directory under `tests/results/`. The quick run skips these measurements.
 
-Then look around:
+Explore the running lab before removing it with `just down`.
 
 ```bash
 export KUBECONFIG=$PWD/.kube/config      # contexts: fabric-c0, fabric-c1, fabric-c2

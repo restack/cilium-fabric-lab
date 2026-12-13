@@ -7,7 +7,7 @@
 #                        clustermesh-apiserver (skip with --quick)
 #   - cable failover   : pulls one edge node's public cable at its ToR for
 #                        ~40s (skip with --quick)
-#   - ToR failover     : powers off one ToR (all ports down) for ~30s
+#   - ToR failover     : disables all spine and server ports on one ToR for ~30s
 #                        (skip with --quick)
 set -euo pipefail
 
@@ -526,7 +526,7 @@ time.sleep(max(0, start + duration - time.monotonic()))' "${t0}" "${hold}" &
   read -r _ _ api server < <(awk -v c="${W1}" '$1=="apiserver" && $2==c' <<<"${PLAN}")
   rack=$(node_field "${server}" 4)
   tor=$(awk -v r="${rack}" '$1=="leaf" && $4==r {print $2; exit}' <<<"${PLAN}")
-  section "Failover: power off ToR ${tor} (${rack}: ${W1} API server and an edge node)"
+  section "Failover: disable all spine and server ports on ${tor} (${rack})"
   EW="https://${api}:6443/version"
   baseline=3
   hold=30

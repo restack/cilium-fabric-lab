@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="330" viewBox="0 0 1200 330" role="img" aria-labelledby="title desc">
   <title id="title">From one plan to a verified fabric</title>
-  <desc id="desc">lab/plan.yaml holds addresses, ASNs, racks and versions. gen.py renders it into phase 0, the containerlab fabric with FRR ToR pairs and K3s nodes, and into phases 1 and 2, Helmfile for day 0 and Argo CD on the management cluster for day 2. just verify then runs 108 checks and breaks the fabric on purpose: it pulls a cable and powers off a ToR, and measures what users lose.</desc>
+  <desc id="desc">lab/plan.yaml holds addresses, ASNs, racks and versions. gen.py renders the fabric, Helmfile environments and Argo CD cluster list. just verify measures new connections during cable and ToR port failures.</desc>
   <style>
     .sans { font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; }
     .mono { font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
@@ -52,12 +52,12 @@
   <g id="verify" class="sans" transform="translate(902 48)">
     <rect x="0" y="0" width="240" height="132" rx="7" fill="#b2e879"/>
     <text x="20" y="40" class="mono" font-size="22" font-weight="700" fill="#1b2a0d">just verify</text>
-    <text x="20" y="72" font-size="20" fill="#1b2a0d">108 checks, from</text>
-    <text x="20" y="98" font-size="20" fill="#1b2a0d">a lab built from scratch</text>
+    <text x="20" y="72" font-size="20" fill="#1b2a0d">Traffic, isolation</text>
+    <text x="20" y="98" font-size="20" fill="#1b2a0d">and failover checks</text>
   </g>
 
   <path d="M1022,180 C1022,258 458,258 458,188" class="break" marker-end="url(#head-danger)"/>
   <text x="740" y="274" text-anchor="middle" class="sans" font-size="20" font-weight="700" fill="#f2867a">breaks it on purpose</text>
 
-  <text x="56" y="310" class="sans ink" font-size="20">It pulls a cable and powers off a ToR, then measures what users lose.</text>
+  <text x="56" y="310" class="sans ink" font-size="20">It measures new connections while one cable, then all data links on a ToR, are down.</text>
 </svg>

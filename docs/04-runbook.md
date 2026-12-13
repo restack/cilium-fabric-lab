@@ -2,17 +2,24 @@
 
 ## Bring-up
 
+Run from the repository root. **Both `just up` and `just lab up` destroy and
+recreate an existing lab.** The [lab recipe](../lab/Justfile) passes
+`--reconfigure` to containerlab. Save any state you need outside the lab first.
+Use [day-2 changes](#day-2-change-cilium) for a running cluster.
+
 ```bash
-just up        # lab up -> CA -> helmfile c1, c2 -> publish Git -> register c2 -> root app
-just verify    # full end-to-end checks (add --quick to skip the failover tests)
-just down      # destroy the lab (also containers of routers renamed in the plan)
+just lab check                        # run just lab gen first if the plan changed
+just up                               # rebuild and bootstrap all clusters
+export KUBECONFIG="$PWD/.kube/config" # for direct kubectl commands below
+just platform apps                    # wait for Synced and Healthy
+just verify --quick                   # still toggles local podinfo readiness
 ```
 
-Step by step (what `just up` runs):
+The [root recipe](../Justfile) runs the following steps. It assumes generated
+files are current. Run `just down` only when ready to remove the entire lab.
 
 | Step | Command | Result |
 |------|---------|--------|
-| 0 | `just lab gen` | Re-render generated files after editing `lab/plan.yaml` |
 | 1 | `just lab up` | Fabric + K3s nodes; kubeconfig in `.kube/config` (contexts `fabric-c0`, `fabric-c1`, `fabric-c2`) |
 | 2 | `just bootstrap ca` | Shared mesh CA in `bootstrap/secrets/` (git-ignored) |
 | 3 | `just bootstrap sync c0` / `c1` / `c2` | Cilium, cilium-fabric (BGP + LB IPAM); Argo CD on `c0` (synced first) |
@@ -20,15 +27,21 @@ Step by step (what `just up` runs):
 | 5 | `just platform register` | `c1`, `c2` -> Argo CD on `c0` (cluster Secrets) |
 | 6 | `just platform root` | Root Application; Argo CD adopts Cilium and deploys the rest |
 
+Before any publish, review `git status --short`, `git diff` and `git diff --cached`.
+The [publisher](../platform/hacks/publish.sh) force-pushes a snapshot to the
+lab Git branch, including uncommitted edits and untracked, non-ignored files.
+Keep unrelated changes and secrets out of that snapshot.
+
 ## Day-2: change Cilium
 
 Cilium is owned by Argo CD after step 6. Helmfile is for day 0 and break-glass.
 
 1. Edit `bootstrap/releases/cilium/values/default.yaml` (all clusters) or the
    toggles / versions in `lab/plan.yaml` (then `just lab gen`).
-2. Review offline: `just platform render c1 | less` or `just bootstrap diff c1`.
-3. `just platform publish` (in a real setup: merge the PR).
-4. Argo CD syncs `cilium-c1` and `cilium-c2`. Watch with `just platform apps`.
+2. Run `just lab check` and `just platform validate`. Inspect the render with
+   `just platform render c1 | less`. `just bootstrap diff c1` needs a live cluster.
+3. Run `just platform publish`. Watch `just platform apps` for the affected
+   Applications. Shared values also affect `cilium-c0`.
 
 Canary upgrade: pin a version on one cluster first.
 
@@ -44,11 +57,10 @@ ClusterMesh tolerates one minor version of skew between clusters.
 
 ## Day-2: change BGP
 
-Any change to a `CiliumBGPPeerConfig` (timers, graceful restart, families)
-resets every session that uses it, on every node at once. With graceful
-restart on this costs ~1 request (measured); without it, a ~1.6 s outage.
-When GR is off, split the change per rack (one PeerConfig per rack) and roll
-it rack by rack. Advertisement and pool changes do not reset sessions.
+Changing a shared `CiliumBGPPeerConfig` can reset sessions across the cluster.
+The [historical GR toggle test](05-verification.md#changing-a-bgp-peer-config-through-git)
+recorded 1 failed request with graceful restart and 4 without. Allow for
+disruption. Rolling a change by rack requires separate peer configs per rack.
 
 Graceful restart time: `cilium.bgpGracefulRestartSeconds` in `lab/plan.yaml`
 (trade-off measured in [05-verification.md](05-verification.md)).
@@ -63,7 +75,7 @@ The mesh shares nothing by default (`clustermesh.defaultGlobalNamespace: false`)
    backends' namespaces.
 2. For a global Service also add `service.cilium.io/global: "true"` (and
    `service.cilium.io/shared: "true"` where both clusters serve it).
-3. `just platform publish`; check with
+3. Run `just platform validate` and `just platform publish`. Check with
    `kubectl --context fabric-c1 -n kube-system exec deploy/clustermesh-apiserver -c kvstoremesh -- clustermesh-apiserver kvstoremesh-dbg status`.
 
 Namespaces that stay local are hidden from other clusters but still routable;
@@ -71,62 +83,126 @@ give them a cluster-local `CiliumNetworkPolicy` (see `training`).
 
 ## When the management cluster is down
 
-Nothing user-facing stops: workloads, Gateways, BGP and ClusterMesh do not
-depend on `c0`. Only deployments, drift repair and central metrics pause.
-Fix or rebuild `c0` (`just bootstrap sync c0`, `just platform register`,
-`just platform root`); Argo CD re-adopts the existing releases without
-touching running workloads. If a change cannot wait, use Helmfile directly
-against the workload cluster (break-glass below).
+Deployments, drift repair and central monitoring pause. Check both workload
+Gateways and `just bootstrap mesh c1` independently. The
+[hub pause test](05-verification.md#resilience-management-cluster-and-clustermesh-api-down)
+left both workload clusters running.
+
+For a temporary outage, restore `c0` and check `just platform apps`. If the hub
+lost its Argo CD state, first recover its K3s API and the original mesh CA.
+With the correct snapshot in lab Git, run `just bootstrap sync c0`, then
+`just platform register` and `just platform root`. Running `just up` here would
+also rebuild the workload clusters.
 
 ## Break-glass (Argo CD unavailable or a bad Cilium change)
 
-Node and API reachability do not depend on Cilium: node IPs sit on the
-private segment and every node has a static route over the fabric.
+The root `fabric-platform` reconciles the [ApplicationSet template](../platform/gitops/templates/appsets.yaml).
+`fabric-c1` in turn owns `cilium-c1` with auto-sync and self-heal enabled.
+Patching the child Application or its live ApplicationSet can be undone on
+the next reconciliation.
+
+**If the application controller is running**, roll back through Git. Restore
+the known-good values or version pin in the source files, regenerate after a
+plan edit, then follow [day-2 changes](#day-2-change-cilium). The controller
+can still reconcile during a UI outage. If the hub API is available, inspect
+the application controller with `kubectl --context fabric-c0 -n argocd get pods`.
+
+**Use Helmfile only while the controller is confirmed stopped** and can stay
+stopped through the repair. For a bad Cilium configuration on `c1`, restore
+the known-good inputs locally first. The bootstrap hook applies the CA from
+`bootstrap/secrets/`. Recover the original certificate and key if missing,
+since the hook would generate a new CA. The lab kubeconfig reaches the K3s
+API over the management network.
 
 ```bash
-# stop Argo CD from re-applying the bad revision
-kubectl --context fabric-c0 -n argocd patch application cilium-c1 --type merge \
-  -p '{"spec":{"syncPolicy":{"automated":null}}}'
-# re-apply known-good values directly
+kubectl --context fabric-c1 get --raw=/readyz
+just lab check
+just platform validate
+just platform publish
+```
+
+Confirm the corrected snapshot was published before allowing reconciliation
+to resume. If lab Git is also unavailable, keep the controller stopped until
+you can publish the fix. For an urgent local repair, run only the affected
+release from the same working tree.
+
+```bash
 just bootstrap sync-for c1 cilium
-# fix Git, publish, then restore automated sync (or let the root app do it)
+just bootstrap status c1
+just bootstrap bgp c1
+just bootstrap mesh c1
+```
+
+After the hub returns, use `just platform apps` to check `fabric-platform`,
+`cilium-c1` and `cilium-fabric-c1` are Synced and Healthy. Confirm the Git
+revision in `cilium-c1` matches the published snapshot and check the Gateway.
+
+```bash
+kubectl --context fabric-c0 -n argocd get application cilium-c1 \
+  -o jsonpath='{.status.sync.revisions}{"\n"}'
+just lab curl 198.19.1.10 podinfo.fabric.lab
 ```
 
 ## Add a node or a rack
+
+Schedule a **full rebuild** and save any state you need first.
 
 1. Add the node (and, for a new rack, the rack with its two ToRs) to
    `lab/plan.yaml`. Set `edge: true` only if it should take public traffic
    (it then gets `pub0`/`pub1`, public BGP sessions and the `fabric.lab/edge`
    label).
-2. `just lab gen` - a new rack also gets a new `CiliumBGPClusterConfig` with
-   one peer per ToR. The node is cabled to every ToR of its rack.
-3. Redeploy the lab (`just lab up`), then `just platform publish`.
+2. Run `just lab gen`, `just lab check`, `just test` and `just platform validate`.
+   Review the new links to both ToRs, peer selectors and generated addresses.
+3. Run `just up` once for the [full sequence](#bring-up). Stopping after
+   `just lab up` and a Git publish would leave K3s without Cilium, the hub,
+   spoke registrations or the root Application.
+4. Check `kubectl --context fabric-c1 get nodes -o wide` and
+   `just bootstrap bgp c1` for the affected cluster. Expect a Ready node with
+   two private sessions and, for an edge node, two public sessions. Wait for
+   `just platform apps` to converge before `just verify --quick`.
 
-Leaves use BGP dynamic neighbors per rack segment, so in a real fabric adding
-a node to an existing rack needs no switch change beyond patching two ports.
+The lab leaves accept dynamic BGP neighbors on each rack segment. Each
+node needs two private links and each edge node also needs two public links.
 
 ## Take a ToR out of service
 
-The two ToRs of a rack are independent, so one can be upgraded or replaced
-while the other carries the rack.
+The [all-port test](05-verification.md#failover-cable-and-tor) drops both
+server and spine links. Shutting only spine links or BGP sessions can leave
+the ToR eligible for static ECMP on servers. Plan for possible packet loss.
 
-1. Check the twin first: every node of the rack has an established session to
-   it (`just bootstrap bgp c1`, or `just lab vtysh leaf1b "show bgp vrf all summary"`).
-2. Drain the ToR gracefully: shut its server sessions and spine sessions
-   (`neighbor ... shutdown` / `bgp graceful-shutdown`) so traffic moves before
-   the box goes away. Nodes keep sending to it until the cables go down, so
-   power it off (or shut its ports) only after the fabric has converged.
-3. Power it off, do the work, bring it back. Nodes re-establish their sessions
-   on their own (connect retry 5 s).
+1. Before working on `leaf1a`, check `just lab vtysh leaf1b "show bgp summary"`
+   and `just bootstrap bgp c1`. Confirm the twin has both spines and all
+   expected server sessions. Check Gateway and API reachability.
+2. Take the server ports down **on the ToR** while its upstream paths still
+   work. Check that hosts see carrier loss and traffic passes through the
+   twin before disconnecting the spines. Never set a node NIC administratively
+   down, as this can remove its static routes.
+3. Restore the spine links first. Check underlay, EVPN and VRF routes before
+   enabling the server ports. Recheck both ToRs, BGP peers and traffic.
 
-An unplanned ToR failure needs no action: the spines and the nodes see the
-links go down and stop using it (measured in [05-verification.md](05-verification.md)).
+## After an interrupted verification
+
+`just verify` attempts cleanup on exit, including Ctrl+C. A forced kill or
+failed cleanup can leave a fault active. Use the run log and
+[measurement files](05-verification.md#reading-failover-measurements) to
+identify the affected hosts and ports. Check the following before retrying.
+
+- Restore only the ToR ports disabled by the run. Check BGP on both ToRs.
+- Check `kubectl --context fabric-c1 -n demo get pods`. If readiness is still
+  disabled, POST to `/readyz/enable` on each affected podinfo pod (port 9898).
+- Check `kubectl --context fabric-c2 -n kube-system get deploy clustermesh-apiserver`.
+  Restore the previous replica count (one in the shared Cilium values).
+- Check `docker inspect -f '{{.State.Paused}}' clab-fabric-c0-cp`. If the test
+  left it paused, run `docker unpause clab-fabric-c0-cp`. Recheck
+  `just bootstrap mesh c1` and `just platform apps`.
 
 ## Enable Tetragon
 
 ```bash
+mkdir -p platform/stacks/03-security/overlays/all
 git mv platform/stacks/03-security/overlays/disabled/tetragon.yaml \
        platform/stacks/03-security/overlays/all/tetragon.yaml
+just platform validate
 just platform publish
 kubectl --context fabric-c1 -n kube-system logs ds/tetragon -c export-stdout -f
 ```
@@ -153,4 +229,4 @@ kubectl --context fabric-c1 -n kube-system logs ds/tetragon -c export-stdout -f
 | Cross-cluster traffic fails | `just bootstrap mesh c1`; is the remote PodCIDR in `show ip route vrf private`? |
 | Packet path | `just lab netshoot <node>` then `tcpdump -ni any`; pod traffic exits `prv0`/`prv1`, LB traffic enters `pub0`/`pub1` (5-tuple hash) |
 | Traffic only on one uplink | `ip route show 10.64.0.0/10` on the node: both next hops present, neither `dead`/`linkdown`? |
-| Gateway 503/timeout | `kubectl -n envoy-gateway-system get pods`; backend reachable pod-to-pod? |
+| Gateway 503/timeout | `kubectl --context fabric-c1 -n envoy-gateway-system get pods` and check backend reachability pod-to-pod |
