@@ -16,6 +16,8 @@ test('site URLs work at the domain root and at a project path', () => {
 
 test('resolve document links to a local guide, diagram or repository source', () => {
   assert.equal(route('README.md'), '/reference/');
+  assert.equal(docLink('https://cilium.restack.tech/start/'), '/start/');
+  assert.equal(docLink('https://rdma.restack.tech/'), 'https://rdma.restack.tech/');
   assert.equal(docLink('04-runbook.md#access'), '/reference/runbook/#access');
   assert.equal(docLink('architecture.html#ns'), '/architecture.html#ns');
   assert.equal(docLink('images/topology.svg'), '/figures/topology.svg');

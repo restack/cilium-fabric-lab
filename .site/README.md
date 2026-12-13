@@ -1,6 +1,6 @@
 # Cilium Fabric Lab tutorial
 
-The public [tutorial](https://restack.github.io/cilium-fabric-lab/) uses Astro and Starlight. Node 24 and npm are enough to build it. Run from this directory.
+The public [tutorial](https://cilium.restack.tech/) uses Astro and Starlight. Node 24 and npm are enough to build it. Run from this directory.
 
 ```bash
 npm ci
@@ -9,7 +9,7 @@ npm run build
 npm run preview
 ```
 
-Open the project path printed by Astro, normally `http://localhost:4321/cilium-fabric-lab/`. Use `npm run dev` for live editing. Search uses the production Pagefind index, so test it in preview.
+Open the URL printed by Astro, normally `http://localhost:4321/`. Use `npm run dev` for live editing. Search uses the production Pagefind index, so test it in preview.
 
 ## Edit the right source
 
@@ -20,6 +20,6 @@ Open the project path printed by Astro, normally `http://localhost:4321/cilium-f
 
 ## Publish
 
-[The Pages workflow](../.github/workflows/pages.yml) builds every pull request. Only pushes to `main` and manual runs on `main` can deploy. Select GitHub Actions as the Pages source. The workflow defaults to the repository's project URL. For another base URL, set the `SITE_URL` repository variable and rebuild. Use the same environment variable for local build and preview.
+[The Pages workflow](../.github/workflows/pages.yml) builds every pull request. Only pushes to `main` and manual runs on `main` can deploy. Select GitHub Actions as the Pages source. GitHub Pages serves `cilium.restack.tech`. The `SITE_URL` repository variable and the local build both use `https://cilium.restack.tech/`. Without the variable, the workflow builds for the default GitHub project URL, which also supports forks. For another URL, update the Pages domain and DNS separately, then set `SITE_URL` and rebuild. Use the same environment variable for local build and preview.
 
 The site adapts the typography, theme and navigation of [RDMA Fabric Lab](https://github.com/ziwon/rdma-fabric-lab/tree/main/.site) under its [MIT license](public/rdma-fabric-lab-LICENSE.txt).

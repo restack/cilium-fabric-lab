@@ -4,7 +4,8 @@ import { fileURLToPath } from 'node:url';
 
 export const root = fileURLToPath(new URL('../../', import.meta.url));
 export const repo = 'https://github.com/restack/cilium-fabric-lab';
-export const site = new URL(process.env.SITE_URL || 'https://restack.github.io/cilium-fabric-lab/');
+const publicSite = 'https://cilium.restack.tech/';
+export const site = new URL(process.env.SITE_URL || publicSite);
 export const base = site.pathname.replace(/\/+$/, '');
 
 export function withBase(url, prefix = base) {
@@ -26,7 +27,7 @@ export function route(file) {
 }
 
 export function docLink(url) {
-  if (url === 'https://restack.github.io/cilium-fabric-lab/start/') return '/start/';
+  if (url.startsWith(publicSite)) return url.slice(publicSite.length - 1);
   if (/^(?:#|https?:)/.test(url)) return url;
   const [path, fragment] = url.split('#');
   const hash = fragment ? '#' + fragment : '';
