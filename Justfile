@@ -31,6 +31,11 @@ up:
 down:
     just lab down
 
+# Offline regression tests for verification (no lab required)
+test:
+    python3 -m unittest discover -s tests
+    bash tests/test_checks.sh
+
 verify *args:
     ./tests/verify.sh {{args}}
 

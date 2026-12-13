@@ -9,9 +9,12 @@
 #                        ~40s (skip with --quick)
 #   - ToR failover     : powers off one ToR (all ports down) for ~30s
 #                        (skip with --quick)
-set -uo pipefail
+set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=tests/checks.sh
+source "${ROOT}/tests/checks.sh"
+PROBE=$(<"${ROOT}/tests/probe.py")
 export KUBECONFIG="${ROOT}/.kube/config"
 LAB="$(python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["lab"]["name"])' "${ROOT}/lab/plan.yaml")"
 QUICK=false
@@ -37,16 +40,21 @@ on_ops() { docker exec "clab-${LAB}-ops" "$@"; }
 # plan facts as "<kind> <fields...>" rows, from the same model gen.py renders
 plan() {
   python3 - "${ROOT}" <<'PY2'
+import json
 import sys
+from pathlib import Path
 sys.path.insert(0, f"{sys.argv[1]}/lab")
 import yaml
 from gen import build_model
+sys.path.insert(0, f"{sys.argv[1]}/platform/hacks")
+from render import app_files, cluster_entry
 m = build_model(yaml.safe_load(open(f"{sys.argv[1]}/lab/plan.yaml")))
 for s in m["spines"]:
     print("router", s["name"], len(m["leaves"]))
 for l in m["leaves"]:
     nodes = [n for n in m["k8sNodes"] if n["rack"] == l["rack"]]
     print("router", l["name"], len(m["spines"]))
+    print("ports", l["name"], *l["allPorts"])
     print("leaf", l["name"], l["loopback"], l["rack"], sum(n["edge"] for n in nodes), len(nodes))
 for r in m["racks"]:
     print("rack", r["name"], *(t["loopback"] for t in r["tors"]))
@@ -69,9 +77,18 @@ for n in m["k8sNodes"]:
 for h in m["hosts"]:
     print("host", h["name"], h["link"]["uplinks"][0]["leaf"], h["link"]["hostIP"])
 print("hub", m["gitops"]["hub"])
+root = yaml.safe_load((Path(sys.argv[1]) / "platform/apps-lab.yaml").read_text())
+apps = [root["metadata"]["name"]]
+for c in m["clusters"]:
+    name = c["name"]
+    for path in app_files(name, cluster_entry(name)["overlays"]):
+        for app in yaml.safe_load(path.read_text()).get("apps", []):
+            apps.append(f"{app['name']}-{name}")
+print("applications", json.dumps(sorted(apps)))
 PY2
 }
 PLAN="$(plan)" || { echo "cannot read the plan" >&2; exit 1; }
+EXPECTED_APPS=$(sed -n 's/^applications //p' <<<"${PLAN}")
 CLUSTERS=$(awk '$1=="cluster"{print $2}' <<<"${PLAN}")
 MESH=$(awk '$1=="cluster" && $6=="mesh"{print $2}' <<<"${PLAN}")
 HUB=$(awk '$1=="hub"{print $2}' <<<"${PLAN}")
@@ -95,23 +112,40 @@ nexthops() {
 }
 info "hub ${HUB}; workload clusters: $(tr '\n' ' ' <<<"${MESH}")"
 
-probe_global() { # probe_global <cluster>: 30 requests to the global podinfo service
-  kc "$1" -n demo run "mesh-probe-$RANDOM" --rm -i --quiet --restart=Never \
-    --image=nicolaka/netshoot:v0.15 --command -- sh -c \
-    'sleep 2; for i in $(seq 1 30); do curl -s -m2 http://podinfo.demo.svc:9898/ | jq -r .message; done' 2>/dev/null \
-    | sort | uniq -c
+# Arm recovery before each mutation. An unsuccessful setup must stop verification.
+podinfo_disabled=false
+mesh_replicas=""
+paused=()
+down_ports=()
+probe_dir=""
+restore_mesh() {
+  kc "${W2}" -n kube-system scale deploy/clustermesh-apiserver --replicas="${mesh_replicas}" >/dev/null &&
+    kc "${W2}" -n kube-system rollout status deploy/clustermesh-apiserver --timeout=180s >/dev/null
 }
-set_podinfo_ready() { # set_podinfo_ready <cluster> enable|disable
-  for p in $(kc "$1" -n demo get pod -l app.kubernetes.io/name=podinfo -o name); do
-    kc "$1" -n demo exec "${p}" -- wget -q -O- --post-data= "http://localhost:9898/readyz/$2" >/dev/null 2>&1
-  done
-  if [[ "$2" == "disable" ]]; then
-    # readiness flips after periodSeconds x failureThreshold; wait for it
-    kc "$1" -n demo wait --for=condition=Ready=false pod -l app.kubernetes.io/name=podinfo --timeout=60s >/dev/null
-    sleep 3
-  else
-    kc "$1" -n demo wait --for=condition=Ready pod -l app.kubernetes.io/name=podinfo --timeout=60s >/dev/null
-  fi
+cleanup() {
+  local rc=$? n
+  trap - EXIT
+  if (( ${#down_ports[@]} )); then ports "${router_down}" up "${down_ports[@]}" || rc=1; fi
+  if [[ "${podinfo_disabled}" == true ]]; then set_podinfo_ready enable || rc=1; fi
+  if [[ -n "${mesh_replicas}" ]]; then restore_mesh || rc=1; fi
+  for n in "${paused[@]}"; do docker unpause "${n}" >/dev/null || rc=1; done
+  if [[ -n "${probe_dir}" ]]; then rm -rf -- "${probe_dir}"; fi
+  exit "${rc}"
+}
+trap cleanup EXIT
+trap 'echo "verification aborted at line ${LINENO} (exit $?)" >&2' ERR
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+check_remote_only() {
+  kc "${W1}" -n demo wait --for=condition=Ready pod -l app.kubernetes.io/name=podinfo --timeout=60s >/dev/null
+  podinfo_disabled=true
+  set_podinfo_ready disable
+  sleep 3
+  check_service "$1" podinfo "${W2}"
+  set_podinfo_ready enable
+  podinfo_disabled=false
 }
 
 # ---------------------------------------------------------------------------
@@ -144,10 +178,10 @@ done < <(awk '$1=="leaf"' <<<"${PLAN}")
 section "Edge nodes: only they have public uplinks and public BGP sessions"
 for c in ${CLUSTERS}; do
   edges=$(kc "${c}" get nodes -l fabric.lab/edge=true -o jsonpath='{.items[*].metadata.name}')
-  racks=$(kc "${c}" get nodes -l fabric.lab/edge=true -o jsonpath='{range .items[*]}{.metadata.labels.topology\.kubernetes\.io/zone}{"\n"}{end}' | sort -u | grep -c .)
+  racks=$(kc "${c}" get nodes -l fabric.lab/edge=true -o jsonpath='{range .items[*]}{.metadata.labels.topology\.kubernetes\.io/zone}{"\n"}{end}' | sort -u | awk 'NF {n++} END {print n+0}')
   pub_nodes=""
   for n in $(nodes_of "${c}"); do
-    nics=$(docker exec "clab-${LAB}-${n}" ls /sys/class/net | grep -c '^pub[0-9]')
+    nics=$(docker exec "clab-${LAB}-${n}" ls /sys/class/net | awk '/^pub[0-9]/ {n++} END {print n+0}')
     is_edge=no
     grep -qw "${n}" <<<"${edges}" && is_edge=yes
     want=0
@@ -162,10 +196,23 @@ for c in ${CLUSTERS}; do
   fi
   if grep -qx "${c}" <<<"${MESH}"; then
     if [[ $(wc -w <<<"${edges}") -ge 2 && "${racks}" -ge 2 ]]; then pass "${c}: $(wc -w <<<"${edges}") edge nodes in ${racks} racks"; else fail "${c}: edge nodes not spread (${edges} / ${racks} racks)"; fi
-    off=$(kc "${c}" -n envoy-gateway-system get pods -l gateway.envoyproxy.io/owning-gateway-name=edge -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' | grep -vxF -f <(tr ' ' '\n' <<<"${edges}") | grep -c .)
-    if [[ "${off}" == "0" ]]; then pass "${c}: edge Gateway proxies only on edge nodes"; else fail "${c}: ${off} edge proxies off edge nodes"; fi
-    off=$(kc "${c}" -n demo get pods -l app.kubernetes.io/name=echo -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' | grep -vxF -f <(tr ' ' '\n' <<<"${edges}") | grep -c .)
-    if [[ "${off}" == "0" ]]; then pass "${c}: ETP=Local echo pods only on edge nodes"; else fail "${c}: ${off} echo pods off edge nodes"; fi
+    for target in gateway echo; do
+      if [[ "${target}" == gateway ]]; then
+        ns=envoy-gateway-system
+        selector=gateway.envoyproxy.io/owning-gateway-name=edge
+      else
+        ns=demo
+        selector=app.kubernetes.io/name=echo
+      fi
+      pods=$(kc "${c}" -n "${ns}" get pods -l "${selector}" -o json)
+      if jq -e --arg edges "${edges}" '
+        .items | length > 0 and all(.spec.nodeName as $n | ($edges | split(" ") | index($n)) != null)
+      ' <<<"${pods}" >/dev/null; then
+        pass "${c}: ${target} pods only on edge nodes"
+      else
+        fail "${c}: missing ${target} pods or unexpected placement"
+      fi
+    done
   fi
 done
 
@@ -203,7 +250,7 @@ for c in ${CLUSTERS}; do
     expect "${c}: clustermesh connected" cilium --context "${LAB}-${c}" clustermesh status --wait --wait-duration 2m
   else
     expect "${c}: management cluster stays out of the ClusterMesh" \
-      bash -c "! kubectl --context ${LAB}-${c} -n kube-system get deploy clustermesh-apiserver"
+      absent "${c}" -n kube-system get deploy clustermesh-apiserver
   fi
   dp=$(kc "${c}" -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg status 2>/dev/null \
     | sed -n -e 's/^Device Mode: *//p' -e 's/^Routing: *//p' | tr -s ' ' | paste -sd '|')
@@ -219,11 +266,16 @@ leak_prv=$(jq '[keys[] | select(startswith("198.19."))] | length' <<<"${prv}")
 if [[ "${leak_pub}" == "0" ]]; then pass "VRF public carries no private prefixes"; else fail "VRF public leaks ${leak_pub} private prefixes"; fi
 if [[ "${leak_prv}" == "0" ]]; then pass "VRF private carries no public LB prefixes"; else fail "VRF private leaks ${leak_prv} public prefixes"; fi
 for c in ${CLUSTERS}; do
+  cidrs=$(kc "${c}" get ciliumnodes -o json | jq -er '[.items[].spec.ipam.podCIDRs[0]] | unique | .[]')
   missing=0
-  for cidr in $(kc "${c}" get ciliumnodes -o jsonpath='{range .items[*]}{.spec.ipam.podCIDRs[0]}{" "}{end}'); do
+  for cidr in ${cidrs}; do
     jq -e --arg k "${cidr}" 'has($k)' <<<"${prv}" >/dev/null || missing=$((missing + 1))
   done
-  if [[ "${missing}" == "0" ]]; then pass "${c}: every node PodCIDR is in VRF private"; else fail "${c}: ${missing} PodCIDRs missing from VRF private"; fi
+  if [[ "${missing}" == 0 && $(wc -w <<<"${cidrs}") == $(nodes_of "${c}" | wc -w) ]]; then
+    pass "${c}: every node PodCIDR is in VRF private"
+  else
+    fail "${c}: incomplete or missing PodCIDRs in VRF private"
+  fi
 done
 
 section "externalTrafficPolicy=Local: only ToRs of nodes with ready endpoints attract traffic"
@@ -244,24 +296,20 @@ done
 section "North-south from the external client (VRF public)"
 for c in ${MESH}; do
   ip=$(kc "${c}" -n demo get svc echo -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
-  src=$(on_client curl -s -m3 "http://${ip}/clientip")
+  src=$(on_client curl -fsS -m3 "http://${ip}/clientip")
   if [[ "${src}" == 203.0.113.10:* ]]; then pass "${c} echo sees client source ${src} (no SNAT)"; else fail "${c} echo client source: '${src}'"; fi
-  body=$(on_client curl -s -m3 -H 'Host: podinfo.fabric.lab' "http://$(edge_ip "${c}")/")
-  if grep -q 'served by cluster' <<<"${body}"; then
-    pass "${c} edge Gateway $(edge_ip "${c}") -> HTTPRoute podinfo ($(jq -r .message <<<"${body}"))"
-  else
-    fail "${c} edge Gateway $(edge_ip "${c}") did not answer"
-  fi
+  check_service "${c} edge Gateway -> HTTPRoute podinfo" edge "http://$(edge_ip "${c}")/" "${W1}" "${W2}"
 done
 
 section "Isolation"
 wpod=$(kc "${W1}" -n demo get pod -l app.kubernetes.io/name=podinfo -o jsonpath='{.items[0].status.podIP}')
 hubnode=$(kc "${HUB}" get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
-expect "client cannot reach a pod IP (${wpod})" bash -c "! docker exec clab-${LAB}-client curl -s -m2 http://${wpod}:9898/"
+expect "client cannot reach a pod IP (${wpod})" on_client python3 -c "${PROBE}" blocked "${wpod}" 9898
 expect "client cannot reach the management cluster (${hubnode}:6443)" \
-  bash -c "! docker exec clab-${LAB}-client curl -sk -m2 https://${hubnode}:6443/"
+  on_client python3 -c "${PROBE}" blocked "${hubnode}" 6443
 for c in ${CLUSTERS}; do
-  expect "client cannot reach ${c} ops Gateway ($(ops_ip "${c}"))" bash -c "! docker exec clab-${LAB}-client curl -s -m2 http://$(ops_ip "${c}")/"
+  expect "client cannot reach ${c} ops Gateway ($(ops_ip "${c}"))" \
+    on_client python3 -c "${PROBE}" blocked "$(ops_ip "${c}")" 80
   code=$(on_ops curl -s -m3 -o /dev/null -w '%{http_code}' -H "Host: hubble-${c}.ops.fabric.lab" "http://$(ops_ip "${c}")/")
   if [[ "${code}" == "200" ]]; then pass "ops host -> ${c} ops Gateway -> Hubble UI (200)"; else fail "ops host -> ${c} Hubble UI: ${code}"; fi
 done
@@ -274,29 +322,27 @@ if [[ "${code}" == "200" ]]; then pass "ops host -> Grafana on ${HUB} (200)"; el
 section "GitOps (Argo CD on ${HUB})"
 apps=$(kc "${HUB}" -n argocd get applications -o json)
 total=$(jq '.items | length' <<<"${apps}")
-bad=$(jq -r '.items[] | select(.status.sync.status!="Synced" or .status.health.status!="Healthy") | "\(.metadata.name)=\(.status.sync.status)/\(.status.health.status)"' <<<"${apps}")
-if [[ "${total}" -gt 0 && -z "${bad}" ]]; then pass "${total} applications Synced/Healthy"; else fail "${total} applications, not converged: ${bad//$'\n'/ }"; fi
+if applications_healthy <<<"${apps}"; then
+  pass "${total} applications Synced/Healthy"
+else
+  fail "expected $(jq length <<<"${EXPECTED_APPS}") Synced/Healthy applications, got ${total} applications"
+  jq -r --argjson expected "${EXPECTED_APPS}" '
+    (.items | map(.metadata.name)) as $names |
+    "missing: \($expected - $names), unexpected: \($names - $expected)",
+    (.items[] | select(.status.sync.status!="Synced" or .status.health.status!="Healthy")
+      | "\(.metadata.name)=\(.status.sync.status)/\(.status.health.status)")
+  ' <<<"${apps}"
+fi
 for c in ${CLUSTERS}; do
   st=$(jq -r --arg n "cilium-${c}" '.items[] | select(.metadata.name==$n) | "\(.status.sync.status)/\(.status.health.status)"' <<<"${apps}")
   if [[ "${st}" == "Synced/Healthy" ]]; then pass "Argo CD owns Cilium on ${c} (cilium-${c} ${st})"; else fail "cilium-${c}: ${st:-missing}"; fi
 done
-expect "no workload apps on the management cluster" \
-  bash -c "! kubectl --context ${LAB}-${HUB} get ns demo"
+expect "no demo namespace on the management cluster" absent "${HUB}" get ns demo
 
 # ---------------------------------------------------------------------------
 section "ClusterMesh global service"
-seen="$(probe_global "${W1}")"
-info "$(tr '\n' ';' <<<"${seen}")"
-if [[ $(grep -c 'served by cluster' <<<"${seen}") -ge 2 ]]; then pass "requests from ${W1} are spread over both workload clusters"; else fail "global service did not span clusters"; fi
-set_podinfo_ready "${W1}" disable
-seen="$(probe_global "${W1}")"
-info "local backends unready: $(tr '\n' ';' <<<"${seen}")"
-if grep -q "served by cluster ${W1}" <<<"${seen}" || [[ -z "${seen}" ]]; then
-  fail "no failover to the remote cluster"
-else
-  pass "all requests failed over to the remote cluster"
-fi
-set_podinfo_ready "${W1}" enable
+check_service "requests from ${W1} span both workload clusters" podinfo "${W1}" "${W2}"
+check_remote_only "all requests failed over to ${W2}"
 
 # ---------------------------------------------------------------------------
 section "ClusterMesh namespace sharing (only annotated namespaces are global)"
@@ -305,22 +351,16 @@ remote_ns=$(kc "${W1}" -n kube-system exec ds/cilium -c cilium-agent -- cilium-d
   | jq -r --arg c "k8s:io.cilium.k8s.policy.cluster=${W2}" '.[] | select(any(.labels[]; . == $c)) | .labels[] | select(startswith("k8s:io.kubernetes.pod.namespace=")) | sub("k8s:io.kubernetes.pod.namespace=";"")' \
   | sort -u | tr '\n' ' ')
 info "global namespaces: ${global_ns}; ${W2} identities known in ${W1}: ${remote_ns}"
-leaked=$(comm -13 <(tr ' ' '\n' <<<"${global_ns}" | sort -u) <(tr ' ' '\n' <<<"${remote_ns}" | sort -u) | grep . | tr '\n' ' ')
+leaked=$(comm -13 <(tr ' ' '\n' <<<"${global_ns}" | sort -u) <(tr ' ' '\n' <<<"${remote_ns}" | sort -u) | awk 'NF' | tr '\n' ' ')
 if [[ -n "${remote_ns// /}" && -z "${leaked}" ]]; then pass "${W1} only holds ${W2} identities from global namespaces"; else fail "non-global namespaces exported: ${leaked}"; fi
 # probe from inside training: its cluster-local policy only admits its own namespace
-hosts=$(kc "${W1}" -n training run "local-probe-$RANDOM" --rm -i --quiet --restart=Never --image=nicolaka/netshoot:v0.15 --command -- sh -c \
-  'sleep 2; for i in $(seq 1 20); do curl -s -m2 http://trainer.training.svc:8080/hostname; echo; done' 2>/dev/null | sort -u | grep .)
-w1_trainers=$(kc "${W1}" -n training get pods -o jsonpath='{.items[*].metadata.name}' | tr ' ' '\n' | sort -u)
-if [[ -n "${hosts}" && -z "$(comm -23 <(echo "${hosts}") <(echo "${w1_trainers}"))" ]]; then
-  pass "global annotation in a local namespace stays local (training served only by ${W1})"
-else
-  fail "training service reached another cluster: $(tr '\n' ' ' <<<"${hosts}")"
-fi
-src=$(kc "${W1}" -n training get pod -o jsonpath='{.items[0].metadata.name}')
-dst=$(kc "${W2}" -n training get pod -o jsonpath='{.items[0].status.podIP}')
-expect "${W1} training cannot reach ${W2} training pod ${dst} (arrives as world, cluster-local policy drops it)" \
-  bash -c "! kubectl --context ${LAB}-${W1} -n training exec ${src} -- /agnhost connect ${dst}:8080 --timeout 3s"
-peer=$(kc "${W2}" -n training get pod -o jsonpath='{.items[1].metadata.name}')
+trainers=$(kc "${W1}" -n training get pods -l app.kubernetes.io/name=trainer -o jsonpath='{.items[*].metadata.name}')
+read -ra trainer_names <<<"${trainers}"
+check_service "training served only by ${W1}" trainer "${trainer_names[@]}"
+src=$(kc "${W1}" -n training get pod -l app.kubernetes.io/name=trainer -o jsonpath='{.items[0].metadata.name}')
+dst=$(kc "${W2}" -n training get pod -l app.kubernetes.io/name=trainer -o jsonpath='{.items[0].status.podIP}')
+expect "${W1} training cannot reach ${W2} training pod ${dst}" training_blocked "${src}" "${dst}"
+peer=$(kc "${W2}" -n training get pod -l app.kubernetes.io/name=trainer -o jsonpath='{.items[1].metadata.name}')
 expect "${W2} training pods still reach each other" \
   kubectl --context "${LAB}-${W2}" -n training exec "${peer}" -- /agnhost connect "${dst}:8080" --timeout 3s
 
@@ -332,76 +372,66 @@ if [[ "${flows}" -gt 0 ]]; then pass "hubble observe returns flows (${flows})"; 
 # ---------------------------------------------------------------------------
 if [[ "${QUICK}" == "false" ]]; then
   section "Resilience: management cluster down + ${W2} ClusterMesh API down"
-  for n in $(nodes_of "${HUB}"); do docker pause "clab-${LAB}-${n}" >/dev/null; done
+  for n in $(nodes_of "${HUB}"); do
+    container="clab-${LAB}-${n}"
+    [[ "$(docker inspect -f '{{.State.Paused}}' "${container}")" == false ]] || { fail "${n} not available"; exit 1; }
+    paused+=("${container}")
+    docker pause "${container}" >/dev/null
+    [[ "$(docker inspect -f '{{.State.Paused}}' "${container}")" == true ]] || { fail "${n} did not pause"; exit 1; }
+  done
   info "paused ${HUB} (Argo CD, metrics, dashboards)"
   for c in ${MESH}; do
-    body=$(on_client curl -s -m3 -H 'Host: podinfo.fabric.lab' "http://$(edge_ip "${c}")/")
-    if grep -q 'served by cluster' <<<"${body}"; then pass "hub down: ${c} still serves users through its edge Gateway"; else fail "hub down: ${c} edge Gateway failed"; fi
+    check_service "hub down: ${c} still serves users" edge "http://$(edge_ip "${c}")/" "${W1}" "${W2}"
   done
-  seen="$(probe_global "${W1}")"
-  if [[ $(grep -c 'served by cluster' <<<"${seen}") -ge 2 ]]; then pass "hub down: cross-cluster global service still spans both clusters"; else fail "hub down: global service broken ($(tr '\n' ';' <<<"${seen}"))"; fi
+  check_service "hub down: global service still spans both clusters" podinfo "${W1}" "${W2}"
 
+  replicas=$(kc "${W2}" -n kube-system get deploy/clustermesh-apiserver -o json \
+    | jq -er 'select(.status.readyReplicas > 0) | .spec.replicas')
+  [[ "${replicas}" =~ ^[1-9][0-9]*$ ]] || { fail "mesh API not running"; exit 1; }
+  mesh_replicas="${replicas}"
   kc "${W2}" -n kube-system scale deploy/clustermesh-apiserver --replicas=0 >/dev/null
-  kc "${W2}" -n kube-system wait --for=delete pod -l k8s-app=clustermesh-apiserver --timeout=60s >/dev/null 2>&1
+  kc "${W2}" -n kube-system wait --for=delete pod -l k8s-app=clustermesh-apiserver --timeout=60s
   sleep 10
-  mesh_state=$(cilium --context "${LAB}-${W1}" clustermesh status 2>&1 | grep -E 'configured|connected' | head -2 | tr -s ' ' | paste -sd ';')
-  # A deleted pod sends no FIN: W1 notices only when its etcd session times out
-  info "${W2} clustermesh-apiserver stopped; ${W1} still reports: ${mesh_state}"
-  set_podinfo_ready "${W1}" disable
-  seen="$(probe_global "${W1}")"
-  info "${W1} backends unready, ${W2} mesh API down: $(tr '\n' ';' <<<"${seen}")"
-  if grep -q "served by cluster ${W2}" <<<"${seen}" && ! grep -q "served by cluster ${W1}" <<<"${seen}"; then
-    pass "cached remote state keeps ${W1} -> ${W2} traffic working without ${W2}'s mesh API"
-  else
-    fail "${W1} lost ${W2} backends when the mesh API stopped"
-  fi
-  set_podinfo_ready "${W1}" enable
-  kc "${W2}" -n kube-system scale deploy/clustermesh-apiserver --replicas=1 >/dev/null
-  kc "${W2}" -n kube-system rollout status deploy/clustermesh-apiserver --timeout=180s >/dev/null
+  remaining=$(kc "${W2}" -n kube-system get pod -l k8s-app=clustermesh-apiserver -o name)
+  [[ -z "${remaining}" ]] || { fail "mesh API pods still present"; exit 1; }
+  # The remote etcd session may outlive the API pod. Report it for diagnosis.
+  mesh_state=$(cilium --context "${LAB}-${W1}" clustermesh status 2>&1 || true)
+  info "${W2} mesh API stopped; ${W1} reports: $(awk '/configured|connected/ && ++n<=2' <<<"${mesh_state}")"
+  check_remote_only "cached remote state keeps ${W1} -> ${W2} working without ${W2}'s mesh API"
+  restore_mesh
+  mesh_replicas=""
 
-  for n in $(nodes_of "${HUB}"); do docker unpause "clab-${LAB}-${n}" >/dev/null; done
+  for n in "${paused[@]}"; do docker unpause "${n}" >/dev/null; done
+  paused=()
   info "unpaused ${HUB}; waiting for Argo CD to converge"
   converged=false
   for _ in $(seq 1 60); do
-    st=$(kc "${HUB}" -n argocd get applications -o json 2>/dev/null \
-      | jq -r '[.items[] | select(.status.sync.status!="Synced" or .status.health.status!="Healthy")] | length' 2>/dev/null)
-    [[ "${st}" == "0" ]] && { converged=true; break; }
+    if kc "${HUB}" -n argocd get applications -o json 2>/dev/null | applications_healthy; then
+      converged=true
+      break
+    fi
     sleep 5
   done
-  if [[ "${converged}" == "true" ]]; then pass "${HUB} back: every application Synced/Healthy again"; else fail "${HUB} back but applications not converged"; fi
+  if [[ "${converged}" == true ]]; then pass "${HUB} back: every application Synced/Healthy again"; else fail "${HUB} back but applications not converged"; fi
   expect "${W1} <-> ${W2} ClusterMesh reconnected" cilium --context "${LAB}-${W1}" clustermesh status --wait --wait-duration 2m
 
   # ---------------------------------------------------------------------------
-  # probe <host> <seconds> <curl args...>: a new connection every 200ms,
-  # prints "ok bad last_failure_epoch"
-  probe() {
-    local host="$1" secs="$2"
-    shift 2
-    docker exec "clab-${LAB}-${host}" python3 -c '
-import subprocess, sys, time
-secs, args = float(sys.argv[1]), sys.argv[2:]
-ok, bad, last = 0, 0, 0.0
-end = time.time() + secs
-while time.time() < end:
-    t = time.time()
-    if subprocess.run(["curl", "-s", "-k", "-m0.5", "-o", "/dev/null", *args]).returncode == 0:
-        ok += 1
-    else:
-        bad, last = bad + 1, t
-    time.sleep(0.2)
-print(ok, bad, last)
-' "${secs}" "$@"
-  }
-  # outcome <ok> <bad> <last> <t0>: "<failed %> <seconds from t0 to the last failure>"
-  outcome() { python3 -c "import sys; ok, bad, last, t0 = map(float, sys.argv[1:]); print(round(100 * bad / max(1, ok + bad)), f'{(last - t0) if bad else 0:.1f}')" "$@"; }
+  probe_dir=$(mktemp -d)
   now() { python3 -c 'import time; print(time.time())'; }
-  set_ports() { # set_ports <router> up|down <port>...
-    local router="$1" state="$2"
-    shift 2
-    docker exec "clab-${LAB}-${router}" sh -c "for p in $*; do ip link set \$p ${state}; done"
+  disconnect() {
+    router_down="$1"
+    shift
+    ports "${router_down}" check "$@" || { fail "${router_down}: ports not ready ($*)"; exit 1; }
+    down_ports=("$@")
+    t0=$(now)
+    ports "${router_down}" down "${down_ports[@]}" || { fail "${router_down}: could not disable $*"; exit 1; }
+  }
+  reconnect() {
+    ports "${router_down}" up "${down_ports[@]}" || { fail "${router_down}: restore failed"; exit 1; }
+    down_ports=()
   }
   gw=$(edge_ip "${W1}")
-  NS=(-H 'Host: podinfo.fabric.lab' "http://${gw}/")
+  NS=("http://${gw}/" "${W1}" "${W2}")
   gr=$(kc "${W1}" get ciliumbgppeerconfig public -o jsonpath='{.spec.gracefulRestart.restartTimeSeconds}')
   [[ "$(kc "${W1}" get ciliumbgppeerconfig public -o jsonpath='{.spec.gracefulRestart.enabled}')" == "true" ]] || gr=0
 
@@ -413,38 +443,26 @@ print(ok, bad, last)
     -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}')
   read -r _ node _ nic leaf port shared < <(awk 'NR==FNR {p[$1]=1; next} $1=="uplink" && ($2 in p) && $3=="public"' \
     <(echo "${proxies}") <(echo "${PLAN}") | sort -k7,7nr | head -1)
-  read -r ok bad _ < <(probe client 5 "${NS[@]}")
-  if [[ "${bad}" != "0" ]]; then
-    fail "baseline unhealthy before failover (${bad}/$((ok + bad)) failed) - skipping measurement"
+  if ! healthy_probe client 5 "${NS[@]}"; then
+    fail "baseline unhealthy before cable failover - skipping measurement"
   else
-    info "graceful restart ${gr}s; pulling ${node}:${nic} (${leaf}:${port}, ${shared} cables on that segment), new connection every 200ms for 40s"
-    out="$(mktemp)"
-    probe client 40 "${NS[@]}" >"${out}" &
+    info "GR ${gr}s; pulling ${node}:${nic} (${leaf}:${port}, ${shared} cables on that segment)"
+    probe client 40 "${NS[@]}" >"${probe_dir}/cable" &
     loop=$!
     sleep 3
-    t0=$(now)
-    set_ports "${leaf}" down "${port}"
+    disconnect "${leaf}" "${port}"
     wait "${loop}"
-    read -r ok bad last <"${out}"
-    rm -f "${out}"
-    set_ports "${leaf}" up "${port}"
-    read -r share window < <(outcome "${ok}" "${bad}" "${last}" "${t0}")
-    info "${ok} ok / ${bad} failed new connections; last failure ${window}s after the cable pull"
-    if python3 -c "import sys; sys.exit(0 if ${window} < 30 and ${share} < 50 else 1)"; then
-      pass "GR ${gr}s: ${share}% of new connections failed, reconverged ${window}s after the cable pull"
-    else
-      fail "GR ${gr}s: ${share}% of new connections failed, still failing ${window}s after the cable pull"
-    fi
+    reconnect
+    check_measurement "cable, GR ${gr}s" "${probe_dir}/cable" "${t0}" 50 30
     restored=false
     for _ in $(seq 1 30); do
       [[ "$(sessions "${W1}" "${node}" public)" == "$(node_field "${node}" 7)" ]] && { restored=true; break; }
       sleep 2
     done
-    read -r ok bad _ < <(probe client 5 "${NS[@]}")
-    if [[ "${restored}" == "true" && "${bad}" == "0" ]]; then
+    if [[ "${restored}" == true ]] && healthy_probe client 5 "${NS[@]}"; then
       pass "${node} public sessions re-established and traffic healthy again"
     else
-      fail "${node} after the cable is back: sessions restored=${restored}, ${bad}/$((ok + bad)) failed"
+      fail "${node} after the cable is back: sessions restored=${restored}, check client traffic"
     fi
   fi
 
@@ -454,48 +472,35 @@ print(ok, bad, last)
   tor=$(awk -v r="${rack}" '$1=="leaf" && $4==r {print $2; exit}' <<<"${PLAN}")
   section "Failover: power off ToR ${tor} (${rack}: ${W1} API server and an edge node)"
   EW=("https://${api}:6443/version")
-  read -r ok1 bad1 _ < <(probe client 3 "${NS[@]}")
-  read -r ok2 bad2 _ < <(probe ops 3 "${EW[@]}")
-  if [[ "${bad1}" != "0" || "${bad2}" != "0" ]]; then
-    fail "baseline unhealthy before ToR failover (${bad1} north-south, ${bad2} east-west failures) - skipping"
+  if ! healthy_probe client 3 "${NS[@]}" || ! healthy_probe ops 3 "${EW[@]}"; then
+    fail "baseline unhealthy before ToR failover - skipping measurement"
   else
-    ports=$(docker exec "clab-${LAB}-${tor}" ls /sys/class/net | grep -E '^eth[1-9]' | tr '\n' ' ')
-    info "all ports of ${tor} down for 30s; probing ${gw} from client and ${W1} API ${api} from ops"
-    out1="$(mktemp)"
-    out2="$(mktemp)"
-    probe client 30 "${NS[@]}" >"${out1}" &
+    read -ra tor_ports < <(awk -v t="${tor}" '$1=="ports" && $2==t' <<<"${PLAN}" | cut -d' ' -f3-)
+    info "probing ${gw} from client and ${W1} API ${api} from ops during ${tor} port loss"
+    probe client 30 "${NS[@]}" >"${probe_dir}/north" &
     l1=$!
-    probe ops 30 "${EW[@]}" >"${out2}" &
+    probe ops 30 "${EW[@]}" >"${probe_dir}/east" &
     l2=$!
     sleep 3
-    t0=$(now)
-    set_ports "${tor}" down "${ports}"
+    disconnect "${tor}" "${tor_ports[@]}"
     sleep 12
     other=0
-    for n in $(awk -v r="${rack}" '$1=="node" && $4==r {print $2}' <<<"${PLAN}"); do
+    mapfile -t rack_nodes < <(awk -v r="${rack}" '$1=="node" && $4==r {print $2}' <<<"${PLAN}")
+    for n in "${rack_nodes[@]}"; do
       c=$(node_field "${n}" 3)
-      [[ "$(sessions "${c}" "${n}" private)" -ge 1 ]] && other=$((other + 1))
+      if kc "${c}" get ciliumbgpnodeconfig "${n}" -o json | jq -e --arg down "${tor}-private" '
+        any(.status.bgpInstances[]?.peers[]?; .peeringState == "established"
+          and (.name | endswith("-private")) and .name != $down)
+      ' >/dev/null; then
+        other=$((other + 1))
+      fi
     done
-    wait "${l1}" "${l2}"
-    set_ports "${tor}" up "${ports}"
-    read -r ok bad last <"${out1}"
-    read -r share window < <(outcome "${ok}" "${bad}" "${last}" "${t0}")
-    info "north-south: ${ok} ok / ${bad} failed; last failure ${window}s after power-off"
-    if python3 -c "import sys; sys.exit(0 if ${share} < 10 and ${window} < 5 else 1)"; then
-      pass "north-south through ${gw}: ${share}% failed, last failure ${window}s after ${tor} went down"
-    else
-      fail "north-south through ${gw}: ${share}% failed, last failure ${window}s after ${tor} went down"
-    fi
-    read -r ok bad last <"${out2}"
-    read -r share window < <(outcome "${ok}" "${bad}" "${last}" "${t0}")
-    info "east-west: ${ok} ok / ${bad} failed; last failure ${window}s after power-off"
-    if python3 -c "import sys; sys.exit(0 if ${share} < 10 and ${window} < 5 else 1)"; then
-      pass "east-west to the API server node IP ${api}: ${share}% failed, last failure ${window}s after ${tor} went down"
-    else
-      fail "east-west to the API server node IP ${api}: ${share}% failed, last failure ${window}s after ${tor} went down"
-    fi
-    rm -f "${out1}" "${out2}"
-    want=$(awk -v r="${rack}" '$1=="node" && $4==r' <<<"${PLAN}" | grep -c .)
+    wait "${l1}"
+    wait "${l2}"
+    reconnect
+    check_measurement "north-south through ${gw}" "${probe_dir}/north" "${t0}" 10 5
+    check_measurement "east-west to the API server node IP ${api}" "${probe_dir}/east" "${t0}" 10 5
+    want=${#rack_nodes[@]}
     if [[ "${other}" == "${want}" ]]; then pass "all ${want} ${rack} nodes kept a session to the other ToR"; else fail "${other}/${want} ${rack} nodes kept a session to the other ToR"; fi
 
     restored=false
@@ -505,20 +510,19 @@ print(ok, bad, last)
       json="$(vtysh "${tor}" 'show bgp summary json' 2>/dev/null)"
       fab=$(jq '[.ipv4Unicast.peers[]? | select(.state=="Established")] | length' <<<"${json}")
       srv=0
-      for n in $(awk -v r="${rack}" '$1=="node" && $4==r {print $2}' <<<"${PLAN}"); do
+      for n in "${rack_nodes[@]}"; do
         [[ "$(sessions "$(node_field "${n}" 3)" "${n}" private)" == "$(node_field "${n}" 7)" ]] && srv=$((srv + 1))
       done
       [[ "${fab}" == "$(awk -v l="${tor}" '$1=="router" && $2==l {print $3}' <<<"${PLAN}")" && "${srv}" == "${want}" ]] && { restored=true; break; }
       sleep 2
     done
-    read -r ok bad _ < <(probe client 5 "${NS[@]}")
-    if [[ "${restored}" == "true" && "${bad}" == "0" ]]; then
+    if [[ "${restored}" == true ]] && healthy_probe client 5 "${NS[@]}"; then
       pass "${tor} back: fabric and server sessions re-established, traffic healthy"
     else
-      fail "${tor} back: sessions restored=${restored} (${up:-?} established), ${bad}/$((ok + bad)) failed"
+      fail "${tor} back: sessions restored=${restored} (${up:-?} established), check client traffic"
     fi
   fi
 fi
 
 printf '\n\033[1m%d passed, %d failed\033[0m\n' "${PASS}" "${FAIL}"
-[[ "${FAIL}" == "0" ]]
+if (( FAIL )); then exit 1; fi

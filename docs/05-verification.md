@@ -1,10 +1,31 @@
 # Verification Results
 
+## Running the checks
+
+- `just test` exercises the verification logic with fixtures and a loopback HTTP server.
+  It needs Bash, Python 3.10+, curl and jq. It does not connect to Docker or Kubernetes.
+- `just verify --quick` still marks local podinfo pods unready and restores them.
+- `just verify` also pauses the hub, scales the remote mesh API to zero and
+  disables switch ports. Setup errors stop the run. On exit, including Ctrl+C,
+  the script attempts to restore every outstanding change.
+
+The global Service must return 30 valid HTTP 200 responses. Both clusters must
+answer during the spread check. Only the remote cluster may answer during
+failover. The local training Service must return 20 local hostnames. Gateway
+and API measurements check the HTTP status and response body. The GitOps check
+compares the complete set of Application names from the root and active
+overlays, including after the hub comes back.
+
+## Historical results
+
+The following measurements predate these checks. The earlier verifier could
+accept a partial set of responses, count HTTP errors as successes and miss a
+failed fault injection. The numbers below have yet to be remeasured.
+
 Run on 2026-12-12 against a lab built from scratch with `just up` (management
 cluster `c0` + workload clusters `c1`, `c2`).
 Host: Intel Core Ultra 9 285K, 128 GB, Ubuntu 24.04, kernel 7.0.0-44, Docker 29.9,
-containerlab 0.78. Reproduce with `just verify` (`--quick` skips the resilience
-and failover tests).
+containerlab 0.78.
 
 ## `just verify` - 108 passed, 0 failed
 
@@ -86,7 +107,7 @@ Notes:
 
 ## Failover: cable and ToR
 
-Client probe: a new HTTP connection every 200 ms to the c1 edge Gateway
+The original client probe waited 200 ms after each HTTP request to the c1 edge Gateway
 (`198.19.1.10`, two edge proxies, ETP=Local). Failures are pulled at the ToR
 side (`ip link set <port> down` on the leaf), which is what a dead cable,
 optic or switch looks like to the node: carrier is lost, routes stay.
@@ -114,7 +135,6 @@ optic or switch looks like to the node: carrier is lost, routes stay.
   immediately. Routed (non-bridged) server ports on real switches behave the
   same way, which removes the timer-bound window without BFD.
 
-## Changing a BGP peer config through Git
 ## Changing a BGP peer config through Git
 
 Toggling `gracefulRestart` in the `CiliumBGPPeerConfig` (Argo CD sync) resets

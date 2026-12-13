@@ -21,8 +21,10 @@ after day 0. One plan renders every switch, node and Helm config, and
 
 ## Proof
 
-The last full run started from a lab built from scratch with `just up`
-(2026-12-12):
+The last recorded full run started from a lab built from scratch with `just up`
+on 2026-12-12. It predates the [stricter verification checks](docs/05-verification.md).
+The previous verifier could pass partial ClusterMesh results and count HTTP
+errors as successful connections. A fresh lab run is pending.
 
 ```text
 $ just verify
@@ -30,7 +32,7 @@ $ just verify
 108 passed, 0 failed
 ```
 
-What the runs showed:
+The run logs were summarized as follows in the original report.
 
 - **A ToR powers off.** Every port of `leaf1a` goes down, taking one uplink
   from the c1 API server and from an edge node. 0-1 of ~145 new connections
@@ -122,11 +124,12 @@ combine.
 ## Quick start
 
 You need Docker, containerlab >= 0.78, just, helm 3, helmfile 1.x, kubectl,
-cilium-cli and python3 with PyYAML and Jinja2, on Linux >= 6.8 (netkit).
+cilium-cli, jq and python3 with PyYAML and Jinja2, on Linux >= 6.8 (netkit).
 
 ```bash
+just test      # offline verifier regression tests (no lab required)
 just up        # fabric -> K3s -> Cilium/BGP -> Argo CD -> platform (~10 min)
-just verify    # every check, including the cable and ToR failovers (--quick skips them)
+just verify    # --quick skips resilience and link faults but still toggles podinfo readiness
 just down      # remove every container of the lab
 ```
 
