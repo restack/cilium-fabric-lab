@@ -106,6 +106,20 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(probe.backend(b'{"gitVersion":"v1"}', "api"), "api")
         self.assertIsNone(probe.backend(b"{}", "api"))
 
+    def test_api_token_is_only_passed_over_stdin(self) -> None:
+        with patch("subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = b'{"gitVersion":"v1"}\n200'
+            probe.curl("https://api/version", 0.5, False, ("temporary-token", "/ca.crt"))
+            cmd = run.call_args.args[0]
+            self.assertNotIn("temporary-token", " ".join(cmd))
+            self.assertNotIn("-k", cmd)
+            self.assertIn("--cacert", cmd)
+            self.assertIn("@-", cmd)
+            self.assertEqual(run.call_args.kwargs["input"], b"Authorization: Bearer temporary-token\n")
+        with patch("sys.stdin", io.StringIO("")), self.assertRaises(ValueError):
+            probe.main(["measure", "5", "https://api/version"])
+
     def test_isolation_requires_network_failure(self) -> None:
         with patch("socket.socket") as mock_socket:
             connect = mock_socket.return_value.__enter__.return_value.connect

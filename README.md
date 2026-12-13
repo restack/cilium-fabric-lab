@@ -21,6 +21,13 @@ after day 0. One plan renders every switch, node and Helm config, and
 
 ## Recorded results
 
+**A ToR can still answer its servers after losing both spine links.** In
+[one 30-second isolation test](docs/05-verification.md#tor-upstream-isolation)
+on 2026-12-13, 54/150 new Gateway requests and 71/150 API requests timed
+out. The isolated ToR remained eligible for host ECMP.
+
+### Earlier full runs
+
 The last recorded full run started from a lab built from scratch with `just up`
 on 2026-12-12. It predates the [stricter verification checks](docs/05-verification.md).
 The previous verifier could pass partial ClusterMesh results and count HTTP
@@ -71,9 +78,8 @@ Each Kubernetes node:
 | `prv0`, `prv1` | VRF private on ToR a / b | PodCIDR and internal LB IPs; every node |
 | `pub0`, `pub1` | VRF public on ToR a / b | Public LB IPs; edge nodes only |
 
-Nodes use static ECMP over both ToRs. A ToR cut off from its spines may
-still look healthy to the host. That case, a whole workload cluster outage
-and a network partition remain [untested](docs/01-architecture.md#planes-and-failure-domains).
+Nodes use static ECMP over both ToRs. A whole workload cluster outage
+and a partition between clusters remain [untested](docs/01-architecture.md#planes-and-failure-domains).
 
 ## Scope
 
@@ -139,6 +145,9 @@ the PR checks without deploying the lab. Helm needs network access to fetch char
 
 A full `just verify` run saves [failover reports and individual HTTP samples](docs/05-verification.md#reading-failover-measurements)
 in a new directory under `tests/results/`. The quick run skips these measurements.
+
+Run [`just verify --upstream`](docs/05-verification.md#tor-upstream-isolation)
+separately to isolate a ToR from its spines. Expect request loss during this test.
 
 Explore the running lab before removing it with `just down`.
 

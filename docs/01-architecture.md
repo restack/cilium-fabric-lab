@@ -64,7 +64,7 @@ stricter HTTP and fault checks.
 | All data ports on `leaf1a` down | Full | New Gateway and API requests, plus private BGP sessions to the twin. Both servers and spines see link loss. |
 | Entire remote workload cluster down | Untested | The surviving cluster may still send global Service traffic to unreachable backends. |
 | Network partition between workload clusters | Untested | The mesh connection and pod routes can fail independently. A connected mesh cannot prove pod reachability. |
-| Both spine links down, server links up | Untested | A ToR that still answers ARP may remain a static ECMP next hop even when it cannot forward off-rack traffic. |
+| Both spine links down, server links up | [`--upstream` only](05-verification.md#tor-upstream-isolation) | The API node still selected the isolated ToR. New requests timed out through the end of the 30 s window. |
 
 The workload clusters inherit Cilium's `clustermesh.cacheTTL: 0s` default.
 After a mesh disconnect, cached remote service information has no automatic

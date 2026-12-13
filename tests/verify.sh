@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end verification of the fabric lab.
 #
-# Read-only except these checks, which restore what they change:
+# --upstream runs only the spine-link isolation experiment.
+# The regular suite restores the following changes on exit:
 #   - mesh failover    : marks podinfo pods unready via /readyz/disable
 #   - resilience       : pauses the management cluster and stops one
 #                        clustermesh-apiserver (skip with --quick)
@@ -18,7 +19,13 @@ PROBE=$(<"${ROOT}/tests/probe.py")
 export KUBECONFIG="${ROOT}/.kube/config"
 LAB="$(python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["lab"]["name"])' "${ROOT}/lab/plan.yaml")"
 QUICK=false
-[[ "${1:-}" == "--quick" ]] && QUICK=true
+UPSTREAM=false
+case "$#:${1:-}" in
+  0:) ;;
+  1:--quick) QUICK=true ;;
+  1:--upstream) UPSTREAM=true ;;
+  *) echo "usage: just verify [--quick | --upstream]" >&2; exit 2 ;;
+esac
 
 PASS=0
 FAIL=0
@@ -55,6 +62,7 @@ for l in m["leaves"]:
     nodes = [n for n in m["k8sNodes"] if n["rack"] == l["rack"]]
     print("router", l["name"], len(m["spines"]))
     print("ports", l["name"], *l["allPorts"])
+    print("spineports", l["name"], *l["fabricPorts"])
     print("leaf", l["name"], l["loopback"], l["rack"], sum(n["edge"] for n in nodes), len(nodes))
 for r in m["racks"]:
     print("rack", r["name"], *(t["loopback"] for t in r["tors"]))
@@ -145,6 +153,109 @@ trap 'echo "verification aborted at line ${LINENO} (exit $?)" >&2' ERR
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
+
+prepare_probes() {
+  mkdir -p "${ROOT}/tests/results"
+  probe_dir=$(mktemp -d "${ROOT}/tests/results/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
+  info "failover measurements: ${probe_dir}"
+  gw=$(edge_ip "${W1}")
+  NS=("http://${gw}/" "${W1}" "${W2}")
+  gr=$(kc "${W1}" get ciliumbgppeerconfig public -o jsonpath='{.spec.gracefulRestart.restartTimeSeconds}')
+  [[ "$(kc "${W1}" get ciliumbgppeerconfig public -o jsonpath='{.spec.gracefulRestart.enabled}')" == "true" ]] || gr=0
+  read -r _ _ api server < <(awk -v c="${W1}" '$1=="apiserver" && $2==c' <<<"${PLAN}")
+  rack=$(node_field "${server}" 4)
+  tor=$(awk -v r="${rack}" '$1=="leaf" && $4==r {print $2; exit}' <<<"${PLAN}")
+  EW="https://${api}:6443/version"
+}
+
+start_probe() { # <path> <host> <url> [allowed podinfo clusters...]
+  local stream="${probe_dir}/$1.jsonl" host="$2"
+  shift 2
+  : >"${stream}"
+  local -a cmd=(python3 -c "${PROBE}" measure "${seconds}" "$@")
+  if [[ "${host}" == ops ]]; then
+    # Keep the short-lived lab token out of argv, files and measurement logs.
+    {
+      kc "${W1}" -n default create token default --duration=10m &&
+        printf '\n' &&
+        kc "${W1}" -n default get configmap kube-root-ca.crt -o jsonpath='{.data.ca\.crt}'
+    } | docker exec -i "clab-${LAB}-ops" "${cmd[@]}" >"${stream}" &
+  else
+    docker exec "clab-${LAB}-${host}" "${cmd[@]}" >"${stream}" &
+  fi
+  probe_jobs+=("$!")
+}
+
+wait_probes() {
+  local pid failed=0
+  for pid in "${probe_jobs[@]}"; do wait "${pid}" || failed=1; done
+  probe_jobs=()
+  if (( failed )); then fail "incomplete measurement, see ${probe_dir}"; exit 1; fi
+}
+
+check_measurement() { # <description> <path> <url> <max percent> <max seconds>
+  local summary
+  local -a limits=(--max-percent "${4:-}" --max-last "${5:-}")
+  if [[ "${UPSTREAM}" == true ]]; then limits=(--observe); fi
+  if summary=$(python3 "${ROOT}/tests/measurement.py" report "${probe_dir}/$2.jsonl" \
+    --seconds "${seconds}" --down "${t0}" --up "${t1}" --url "$3" \
+    "${limits[@]}" --gr "${gr}" \
+    --router "${router_down}" --ports "${fault_ports[@]}"); then
+    if [[ "${UPSTREAM}" == true ]]; then info "$1: ${summary}"; else pass "$1: ${summary}"; fi
+  else
+    fail "$1: ${summary:-invalid measurement}"
+  fi
+}
+
+# Netshoot and the verifier use the same host monotonic clock.
+now() { python3 -c 'import time; print(time.monotonic())'; }
+disconnect() {
+  router_down="$1"
+  shift
+  ports "${router_down}" check "$@" || { fail "${router_down}: ports not ready ($*)"; exit 1; }
+  fault_ports=("$@")
+  down_ports=("$@")
+  t0=$(now)
+  ports "${router_down}" down "${down_ports[@]}" || { fail "${router_down}: could not disable $*"; exit 1; }
+}
+reconnect() {
+  # BGP queries run during the fault. Count that time towards the hold.
+  python3 -c 'import sys, time
+start, duration = map(float, sys.argv[1:])
+time.sleep(max(0, start + duration - time.monotonic()))' "${t0}" "${hold}" &
+  timer=$!
+  wait "${timer}"
+  timer=""
+  t1=$(now)
+  ports "${router_down}" up "${down_ports[@]}" || { fail "${router_down}: restore failed"; exit 1; }
+  down_ports=()
+}
+
+if [[ "${UPSTREAM}" == true ]]; then
+  prepare_probes
+  read -ra spine_ports < <(awk -v t="${tor}" '$1=="spineports" && $2==t' <<<"${PLAN}" | cut -d' ' -f3-)
+  section "Upstream isolation on ${tor}: ${spine_ports[*]} only"
+  snapshot() {
+    python3 "${ROOT}/tests/upstream.py" "${probe_dir}" "$1" "${tor}" "${spine_ports[@]}"
+  }
+  snapshot before
+  hold=30
+  seconds=50
+  start_probe upstream-north client "${NS[@]}"
+  start_probe upstream-east ops "${EW}"
+  python3 "${ROOT}/tests/measurement.py" baseline 5 "${probe_dir}"/upstream-{north,east}.jsonl
+  disconnect "${tor}" "${spine_ports[@]}"
+  sleep 12
+  snapshot isolated
+  reconnect
+  wait_probes
+  check_measurement "Gateway" upstream-north "${NS[0]}"
+  check_measurement "API" upstream-east "${EW}"
+  snapshot restored
+  if (( FAIL )); then exit 1; fi
+  info "Measurement complete. Both paths recovered. Loss during isolation is reported separately."
+  exit 0
+fi
 
 check_remote_only() {
   kc "${W1}" -n demo wait --for=condition=Ready pod -l app.kubernetes.io/name=podinfo --timeout=60s >/dev/null
@@ -424,70 +535,13 @@ if [[ "${QUICK}" == "false" ]]; then
   expect "${W1} <-> ${W2} ClusterMesh reconnected" cilium --context "${LAB}-${W1}" clustermesh status --wait --wait-duration 2m
 
   # ---------------------------------------------------------------------------
-  mkdir -p "${ROOT}/tests/results"
-  probe_dir=$(mktemp -d "${ROOT}/tests/results/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
-  info "failover measurements: ${probe_dir}"
-  start_probe() { # <path> <host> <url> [allowed podinfo clusters...]
-    local stream="${probe_dir}/$1.jsonl" host="$2"
-    shift 2
-    : >"${stream}"
-    docker exec "clab-${LAB}-${host}" python3 -c "${PROBE}" measure "${seconds}" "$@" >"${stream}" &
-    probe_jobs+=("$!")
-  }
-
-  wait_probes() {
-    local pid failed=0
-    for pid in "${probe_jobs[@]}"; do wait "${pid}" || failed=1; done
-    probe_jobs=()
-    if (( failed )); then fail "incomplete measurement, see ${probe_dir}"; exit 1; fi
-  }
-
-  check_measurement() { # <description> <path> <url> <max percent> <max seconds>
-    local summary
-    if summary=$(python3 "${ROOT}/tests/measurement.py" report "${probe_dir}/$2.jsonl" \
-      --seconds "${seconds}" --down "${t0}" --up "${t1}" --url "$3" \
-      --max-percent "$4" --max-last "$5" --gr "${gr}" \
-      --router "${router_down}" --ports "${fault_ports[@]}"); then
-      pass "$1: ${summary}"
-    else
-      fail "$1: ${summary:-invalid measurement}"
-    fi
-  }
-
+  prepare_probes
   # A slow BGP recovery can finish after the continuous probe has stopped.
   healthy_after_sessions() {
     local output="${probe_dir}/$1-restored.jsonl"
     docker exec "clab-${LAB}-client" python3 -c "${PROBE}" measure 5 "${NS[@]}" >"${output}" &&
       jq -se '([.[].slot] | sort) == [range(25)] and all(has("error") and .error == null)' "${output}" >/dev/null
   }
-
-  # Netshoot and the verifier use the same host monotonic clock.
-  now() { python3 -c 'import time; print(time.monotonic())'; }
-  disconnect() {
-    router_down="$1"
-    shift
-    ports "${router_down}" check "$@" || { fail "${router_down}: ports not ready ($*)"; exit 1; }
-    fault_ports=("$@")
-    down_ports=("$@")
-    t0=$(now)
-    ports "${router_down}" down "${down_ports[@]}" || { fail "${router_down}: could not disable $*"; exit 1; }
-  }
-  reconnect() {
-    # BGP queries run during the fault. Count that time towards the hold.
-    python3 -c 'import sys, time
-start, duration = map(float, sys.argv[1:])
-time.sleep(max(0, start + duration - time.monotonic()))' "${t0}" "${hold}" &
-    timer=$!
-    wait "${timer}"
-    timer=""
-    t1=$(now)
-    ports "${router_down}" up "${down_ports[@]}" || { fail "${router_down}: restore failed"; exit 1; }
-    down_ports=()
-  }
-  gw=$(edge_ip "${W1}")
-  NS=("http://${gw}/" "${W1}" "${W2}")
-  gr=$(kc "${W1}" get ciliumbgppeerconfig public -o jsonpath='{.spec.gracefulRestart.restartTimeSeconds}')
-  [[ "$(kc "${W1}" get ciliumbgppeerconfig public -o jsonpath='{.spec.gracefulRestart.enabled}')" == "true" ]] || gr=0
 
   section "Failover: pull one cable (an edge node's public uplink, at its ToR)"
   # Prefer a cable whose ToR segment has other cables: the bridge stays up, so
@@ -523,11 +577,7 @@ time.sleep(max(0, start + duration - time.monotonic()))' "${t0}" "${hold}" &
   fi
 
   # ---------------------------------------------------------------------------
-  read -r _ _ api server < <(awk -v c="${W1}" '$1=="apiserver" && $2==c' <<<"${PLAN}")
-  rack=$(node_field "${server}" 4)
-  tor=$(awk -v r="${rack}" '$1=="leaf" && $4==r {print $2; exit}' <<<"${PLAN}")
   section "Failover: disable all spine and server ports on ${tor} (${rack})"
-  EW="https://${api}:6443/version"
   baseline=3
   hold=30
   seconds=$((baseline + hold + 5 + 2))

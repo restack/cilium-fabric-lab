@@ -9,6 +9,8 @@
 - `just verify` also pauses the hub, scales the remote mesh API to zero and
   disables switch ports. Setup errors stop the run. On exit, including Ctrl+C,
   the script attempts to restore every outstanding change.
+- `just verify --upstream` runs only the [ToR isolation experiment](#tor-upstream-isolation).
+  It temporarily disrupts traffic to the first workload cluster.
 
 The global Service must return 30 valid HTTP 200 responses. Both clusters must
 answer during the spread check. Only the remote cluster may answer during
@@ -74,6 +76,11 @@ duration, curl exit code, HTTP status, backend and an error category. A null
 full interval, and incomplete windows invalidate the measurement. The raw
 `.jsonl` streams are flushed as requests finish and survive interrupted runs.
 
+K3s returned 401 for anonymous `/version` requests in this lab. Both ToR tests
+now request a 10-minute token for the workload cluster's `default/default`
+ServiceAccount and pass it to `ops` over stdin. Curl verifies the server with
+the cluster CA. A valid sample requires HTTP 200 and a nonempty `gitVersion`.
+
 The host and the containers share a monotonic clock. `down` and `up` mark
 the starts of the commands to disable and restore the ports. They include
 Docker dispatch latency. Assign each request by when it started, even if it
@@ -96,6 +103,62 @@ followed it through the end of the fault. Both are offsets from `down`. With
 no failures, both are null. If the last request during the fault failed,
 the second field is null and the path fails. These samples cannot establish
 the exact instant that routing converged.
+
+## ToR upstream isolation
+
+Run `just verify --upstream` on an existing lab. If this checkout lacks
+`.kube/config`, run `just lab kubeconfig` to collect the running lab's contexts.
+This experiment asks whether
+servers stop using a ToR when **only its paths to the spines disappear**.
+It runs separately from the full suite because it can disrupt both user
+traffic and the workload API for the entire fault.
+
+1. Select the first ToR in the first workload API server's rack from the plan.
+   Check both ToRs' carrier, underlay, EVPN, server peers and return routes.
+   Require 25 successful requests per path before disabling any port.
+2. Disable only the target's spine ports for 30 s. Sample both ToRs and the
+   API node after 12 s. Require the target to lose its fabric sessions and
+   routes back to `client` and `ops`, with its server ports and peers still
+   up and the twin healthy.
+3. Restore the ports, finish both 50 s streams and recheck both ToRs.
+   A successful exit requires complete samples, a healthy baseline and
+   at least 25 consecutive successes at the end of each recovery window.
+   The reports give the loss during isolation separately, with no pass
+   threshold for that interval.
+
+### Observation on 2026-12-13
+
+One run on the existing lab, ID `20261213T134507Z-Z28qed`. The test disabled
+`leaf1a:eth1` and `eth2`. The three server ports (`eth11`, `eth21`, `eth22`)
+remained up. Attempts ran at 5 Hz per path with a 500 ms timeout. All failures
+were timeouts. Counts below are failed requests divided by attempts.
+
+| Path | Before | Isolated | After restore command | Last failed start after restore | Final consecutive successes |
+|------|-------:|---------:|----------------------:|--------------------------------:|----------------------------:|
+| `client` → `198.19.1.10` edge Gateway | 0/25 | 54/150 (36.0%) | 9/75 | 2.891 s | 60 |
+| `ops` → `10.80.1.11:6443/version` | 0/25 | 71/150 (47.3%) | 8/75 | 2.305 s | 63 |
+
+Failures continued into the last second of isolation on both paths.
+At the mid-fault snapshot, `leaf1a` had lost both return routes while its
+two private and one public server sessions stayed Established. `leaf1b`
+retained both routes. On `c1-cp`, both private neighbors were REACHABLE,
+and the static route still had two equal-weight next hops.
+
+For a separate check, the script asked the API node's kernel to route TCP
+replies to `ops` using destination ports 40000–40031. It selected `leaf1a`
+for 21 of 32 lookups during isolation. These lookups show that the isolated
+ToR was still eligible. They do not identify which real requests took that
+path. The two HTTP paths also have different destinations and backend
+placement, so their loss rates need not match.
+
+The run directory under `tests/results/` contains `before.json`,
+`isolated.json` and `restored.json`, plus the two reports and raw streams.
+
+```bash
+run=tests/results/REPLACE_WITH_RUN_ID
+jq '{path, phases, last_failure_after_up_s, clean_tail, recovered}' "$run"/upstream-*.json
+jq '{target, ports, leaves, node}' "$run"/isolated.json
+```
 
 ## Historical results
 

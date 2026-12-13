@@ -8,6 +8,7 @@ import json
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import Counter, deque
@@ -21,10 +22,18 @@ INTERVAL = 0.2
 TIMEOUT = 0.5
 
 
-def curl(url: str, timeout: float, gateway: bool) -> tuple[int, int, bytes]:
+def curl(
+    url: str, timeout: float, gateway: bool, auth: tuple[str, str] | None = None
+) -> tuple[int, int, bytes]:
     headers = ["-H", "Host: podinfo.fabric.lab"] if gateway else []
+    stdin = None
+    if auth:
+        token, ca = auth
+        headers = ["--cacert", ca, "-H", "@-"]
+        stdin = f"Authorization: Bearer {token}\n".encode()
     result = subprocess.run(
-        ["curl", "-sk", "-m", str(timeout), "-w", "\n%{http_code}", *headers, url],
+        ["curl", "-s", "-m", str(timeout), "-w", "\n%{http_code}", *headers, url],
+        input=stdin,
         stdout=subprocess.PIPE,
     )
     body, _, code = result.stdout.rpartition(b"\n")
@@ -72,7 +81,9 @@ def check_service(service: str, url: str, count: int, allowed: set[str]) -> bool
     return valid
 
 
-def measure(seconds: int, url: str, clusters: set[str]) -> None:
+def measure(
+    seconds: int, url: str, clusters: set[str], auth: tuple[str, str] | None = None
+) -> None:
     """Stream one record per scheduled request, even when several are in flight."""
     if seconds <= 0:
         raise ValueError("measurement duration must be positive")
@@ -85,7 +96,7 @@ def measure(seconds: int, url: str, clusters: set[str]) -> None:
         if started - scheduled >= INTERVAL:
             raise RuntimeError(f"missed probe slot {slot}")
         started_unix = time.time()
-        rc, status, body = curl(url, TIMEOUT, service == "edge")
+        rc, status, body = curl(url, TIMEOUT, service == "edge", auth)
         duration = time.monotonic() - started
         name = backend(body, service)
         error = None
@@ -144,7 +155,19 @@ def main(args: list[str]) -> int:
     if mode == "blocked":
         return int(not blocked(params[0], int(params[1])))
     if mode == "measure":
-        measure(int(params[0]), params[1], set(params[2:]))
+        seconds, url, *clusters = params
+        if clusters:
+            measure(int(seconds), url, set(clusters))
+            return 0
+        # K3s rejects anonymous /version. Only the public CA goes to disk.
+        token = sys.stdin.readline().strip()
+        pem = sys.stdin.read().strip()
+        if not token or not pem or not url.startswith("https://"):
+            raise ValueError("API measurement needs HTTPS, a service account token and CA")
+        with tempfile.NamedTemporaryFile(mode="w") as ca:
+            ca.write(pem + "\n")
+            ca.flush()
+            measure(int(seconds), url, set(), (token, ca.name))
         return 0
     if mode == "edge":
         return int(not check_service(mode, params[0], 1, set(params[1:])))

@@ -169,6 +169,9 @@ node needs two private links and each edge node also needs two public links.
 The [all-port test](05-verification.md#failover-cable-and-tor) drops both
 server and spine links. Shutting only spine links or BGP sessions can leave
 the ToR eligible for static ECMP on servers. Plan for possible packet loss.
+The separate [`just verify --upstream` experiment](05-verification.md#tor-upstream-isolation)
+reproduces this failure on the lab. Expect disruption on both the Gateway
+and the workload API.
 
 1. Before working on `leaf1a`, check `just lab vtysh leaf1b "show bgp summary"`
    and `just bootstrap bgp c1`. Confirm the twin has both spines and all
@@ -188,6 +191,9 @@ failed cleanup can leave a fault active. Use the run log and
 identify the affected hosts and ports. Check the following before retrying.
 
 - Restore only the ToR ports disabled by the run. Check BGP on both ToRs.
+  For `--upstream`, use the `target` and `ports` in the run's `before.json`.
+  Confirm that the private route to `ops` and the public route to `client`
+  are installed again.
 - Check `kubectl --context fabric-c1 -n demo get pods`. If readiness is still
   disabled, POST to `/readyz/enable` on each affected podinfo pod (port 9898).
 - Check `kubectl --context fabric-c2 -n kube-system get deploy clustermesh-apiserver`.

@@ -25,6 +25,19 @@ def samples(count: int, *failed: int) -> list[measurement.Sample]:
 
 
 class MeasurementTests(unittest.TestCase):
+    def test_isolation_loss_and_post_restore_health_are_separate(self) -> None:
+        # 5 baseline, 10 fault, 30 post-restore. A clean final 25 is required.
+        result = measurement.observe(samples(45, *range(5, 20)), 101, 103)
+        self.assertEqual(result["phases"]["during"]["failure_percent"], 100)
+        self.assertEqual(result["phases"]["after"]["failed"], 5)
+        self.assertAlmostEqual(result["last_failure_after_up_s"], 0.8)
+        self.assertEqual(result["clean_tail"], 25)
+        self.assertTrue(result["recovered"])
+        self.assertNotIn("passed", result)
+        self.assertFalse(measurement.observe(samples(45, 20), 101, 103)["recovered"])
+        clean = measurement.observe(samples(45), 101, 103)
+        self.assertIsNone(clean["last_failure_after_up_s"])
+
     def test_fault_window_excludes_before_and_after(self) -> None:
         result = measurement.summarize(samples(20, 4, 5, 10, 15), 101, 103, 50, 30)
         self.assertEqual(result["phases"]["before"]["failed"], 1)
@@ -106,7 +119,8 @@ class MeasurementTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             stream = Path(tmp, "cable.jsonl")
             args = argparse.Namespace(
-                stream=stream, seconds=10, down=101, up=106, max_percent=50, max_last=30
+                stream=stream, seconds=10, down=101, up=106, max_percent=50, max_last=30,
+                observe=False,
             )
             rows = samples(50)
             stream.write_text("".join(json.dumps(s) + "\n" for s in rows))

@@ -39,9 +39,7 @@ def wait_for_baseline(paths: list[Path], seconds: int) -> None:
     raise ValueError("incomplete baseline, skipping fault injection")
 
 
-def summarize(
-    rows: list[Sample], down: float, up: float, max_percent: float, max_last: float
-) -> dict[str, Any]:
+def describe(rows: list[Sample], down: float, up: float) -> dict[str, Any]:
     if not down < up:
         raise ValueError("invalid fault timestamps")
     phases: dict[str, list[Sample]] = {"before": [], "during": [], "after": []}
@@ -74,13 +72,37 @@ def summarize(
         "phases": stats,
         "last_failure_s": last_failure,
         "success_streak_start_s": stable_from,
-        "passed": (
-            stats["before"]["failed"] == 0
-            and stats["after"]["failed"] == 0
-            and stats["during"]["failure_percent"] < max_percent
-            and (last_failure is None or (last_failure < max_last and stable_from is not None))
-        ),
     }
+
+
+def summarize(
+    rows: list[Sample], down: float, up: float, max_percent: float, max_last: float
+) -> dict[str, Any]:
+    result = describe(rows, down, up)
+    stats = result["phases"]
+    last_failure = result["last_failure_s"]
+    result["passed"] = (
+        stats["before"]["failed"] == 0
+        and stats["after"]["failed"] == 0
+        and stats["during"]["failure_percent"] < max_percent
+        and (
+            last_failure is None
+            or (last_failure < max_last and result["success_streak_start_s"] is not None)
+        )
+    )
+    return result
+
+
+def observe(rows: list[Sample], down: float, up: float) -> dict[str, Any]:
+    # Upstream isolation can blackhole traffic throughout the fault. Report
+    # that loss independently of whether the experiment recovered cleanly.
+    result = describe(rows, down, up)
+    after = [row for row in rows if row["started"] >= up]
+    last = max((i for i, row in enumerate(after) if row["error"] is not None), default=-1)
+    result["clean_tail"] = len(after) - last - 1
+    result["last_failure_after_up_s"] = after[last]["started"] - up if last >= 0 else None
+    result["recovered"] = result["clean_tail"] >= round(5 / INTERVAL)
+    return result
 
 
 def report(args: argparse.Namespace) -> bool:
@@ -97,7 +119,18 @@ def report(args: argparse.Namespace) -> bool:
             or not 0 <= row["started"] - expected < INTERVAL
         ):
             raise ValueError(f"invalid timing at slot {i}")
-    result = summarize(rows, args.down, args.up, args.max_percent, args.max_last)
+    if args.observe:
+        if args.max_percent is not None or args.max_last is not None:
+            raise ValueError("specify both thresholds or --observe")
+        result = observe(rows, args.down, args.up)
+        limits = None
+        ok = result["recovered"] and result["phases"]["before"]["failed"] == 0
+    else:
+        if args.max_percent is None or args.max_last is None:
+            raise ValueError("missing required fault thresholds")
+        result = summarize(rows, args.down, args.up, args.max_percent, args.max_last)
+        limits = {"failure_percent": args.max_percent, "last_failure_s": args.max_last}
+        ok = result["passed"]
     if result["phases"]["after"]["total"] < round(5 / INTERVAL):
         raise ValueError("insufficient samples after port restoration")
     data = {
@@ -110,7 +143,7 @@ def report(args: argparse.Namespace) -> bool:
         "timeout_s": TIMEOUT,
         "down": args.down,
         "up": args.up,
-        "limits": {"failure_percent": args.max_percent, "last_failure_s": args.max_last},
+        "limits": limits,
         **result,
         "samples": rows,
     }
@@ -122,10 +155,14 @@ def report(args: argparse.Namespace) -> bool:
     ]
     if result["last_failure_s"] is not None:
         summary.append(f"last failure +{result['last_failure_s']:.3f}s")
-        if result["success_streak_start_s"] is not None:
+        if not args.observe and result["success_streak_start_s"] is not None:
             summary.append(f"success streak from +{result['success_streak_start_s']:.3f}s")
+    if args.observe:
+        if result["last_failure_after_up_s"] is not None:
+            summary.append(f"last failure after up +{result['last_failure_after_up_s']:.3f}s")
+        summary.append(f"{result['clean_tail']} consecutive successes at end")
     print(", ".join(summary))
-    return result["passed"]
+    return ok
 
 
 def main() -> int:
@@ -139,8 +176,9 @@ def main() -> int:
     save.add_argument("--seconds", type=int, required=True)
     save.add_argument("--down", type=float, required=True)
     save.add_argument("--up", type=float, required=True)
-    save.add_argument("--max-percent", type=float, required=True)
-    save.add_argument("--max-last", type=float, required=True)
+    save.add_argument("--observe", action="store_true")
+    save.add_argument("--max-percent", type=float)
+    save.add_argument("--max-last", type=float)
     save.add_argument("--url", required=True)
     save.add_argument("--router", required=True)
     save.add_argument("--ports", nargs="+", required=True)

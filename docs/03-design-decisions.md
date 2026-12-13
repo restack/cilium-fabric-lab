@@ -275,8 +275,9 @@ no bond, no MLAG and no peer link between the ToRs.
   and no LACP state to keep in sync.
 - **Nodes use local link and neighbor state.** The host skips a next hop
   after carrier loss (`ignore_routes_with_linkdown=1`) and considers the
-  existing neighbor entry (`fib_multipath_use_neigh=1`). Both can look healthy
-  when the ToR loses only its spine links. This case remains untested.
+  existing neighbor entry (`fib_multipath_use_neigh=1`). Both remained healthy
+  during [upstream isolation](05-verification.md#tor-upstream-isolation).
+  The API node continued selecting the isolated ToR for off-rack destinations.
 - **Shared segments can delay withdrawal.** When only one cable on a shared
   bridge fails, the ToR notices when the hold time expires and then
   keeps the routes for the graceful-restart time (#6). Cilium has no BFD.
