@@ -14,6 +14,7 @@ ipv4NativeRoutingCIDR: {{ mesh.nativeRoutingCIDR }}
 
 ipam:
   operator:
+    clusterPoolIPv4MaskSize: {{ cilium.clusterPoolIPv4MaskSize }}
     clusterPoolIPv4PodCIDRList:
       - {{ c.podCIDR }}
 

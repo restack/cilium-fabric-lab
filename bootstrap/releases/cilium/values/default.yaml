@@ -18,8 +18,6 @@ autoDirectNodeRoutes: false
 
 ipam:
   mode: cluster-pool
-  operator:
-    clusterPoolIPv4MaskSize: 24
 
 # eth0       = out-of-band management (default route, image pulls)
 # prv0, prv1 = east-west (VRF private) to ToR a / b, every node

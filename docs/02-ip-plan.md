@@ -2,6 +2,20 @@
 
 Authoritative source: [`lab/plan.yaml`](../lab/plan.yaml). This page explains it.
 
+## Validating changes
+
+Run `just lab gen` after editing the plan. Both generation and `just lab check`
+reject duplicate inventory names, management IPs and ToR ASNs, overlapping rack
+and cluster allocations, and fixed LB addresses outside their usable pools.
+A bad plan exits with code 2 before writing any files. Stale output alone
+makes `just lab check` exit with code 1.
+
+`cilium.clusterPoolIPv4MaskSize` sets the per-node PodCIDR length. Every
+cluster needs enough subnets for all its nodes. The receiving ToRs must
+accept every possible node subnet at that length and the node and LB routes
+at `/32` in the correct VRF. When moving a pool, check both the address
+range and the `ge` and `le` bounds in `fabric.serverPrefixFilter`.
+
 ## Address families
 
 | Range | VRF / network | Use |

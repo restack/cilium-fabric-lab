@@ -35,7 +35,169 @@ class PlanError(ValueError):
     pass
 
 
+def network(value: str, field: str) -> ipaddress.IPv4Network:
+    try:
+        return ipaddress.IPv4Network(value)
+    except ValueError as exc:
+        raise PlanError(f"{field}: {exc}") from exc
+
+
+def usable_ip(value: str, pool: ipaddress.IPv4Network, field: str) -> ipaddress.IPv4Address:
+    try:
+        ip = ipaddress.IPv4Address(value)
+    except ValueError as exc:
+        raise PlanError(f"{field}: {exc}") from exc
+    if ip not in pool or ip in (pool.network_address, pool.broadcast_address):
+        raise PlanError(f"{field}: {ip} is not a usable address in {pool}")
+    return ip
+
+
+def validate_inventory(plan: dict[str, Any]) -> None:
+    """Names become file paths and container keys. All devices share one management bridge."""
+    fabric = plan["fabric"]
+    mgmt = network(plan["lab"]["mgmt"]["ipv4Subnet"], "lab.mgmt.ipv4Subnet")
+    devices = [*fabric["spines"], *plan.get("hosts", []), plan["gitops"]["server"]]
+
+    def router_asn(router: dict[str, Any]) -> int:
+        asn = router.get("asn")
+        if type(asn) is not int or not 1 <= asn < 2**32:
+            raise PlanError(f"{router['name']}: expected an integer ASN within 1..4294967295")
+        return asn
+
+    # Spines may share an ASN. Each ToR needs its own.
+    asns = {router_asn(s): s["name"] for s in fabric["spines"]}
+    for kind, entries in (("cluster", plan["clusters"]), ("rack", fabric["racks"])):
+        names: set[str] = set()
+        for entry in entries:
+            name = entry["name"]
+            if name in names:
+                raise PlanError(f"duplicate {kind} name: {name}")
+            names.add(name)
+    for rack in fabric["racks"]:
+        for tor in rack["tors"]:
+            asn = router_asn(tor)
+            if asn in asns:
+                raise PlanError(f"{tor['name']}: ToR ASN {asn} already used by {asns[asn]}")
+            asns[asn] = tor["name"]
+            devices.append(tor)
+    for cluster in plan["clusters"]:
+        router_asn(cluster)
+        devices.extend(cluster["nodes"])
+
+    names = set()
+    addresses: dict[ipaddress.IPv4Address, str] = {}
+    for device in devices:
+        name = device["name"]
+        if name in names:
+            raise PlanError(f"duplicate device name: {name}")
+        names.add(name)
+        ip = usable_ip(device["mgmt"], mgmt, f"{name}.mgmt")
+        if ip in addresses:
+            raise PlanError(f"{name}: management IP {ip} already used by {addresses[ip]}")
+        addresses[ip] = name
+
+
+def validate_allocations(plan: dict[str, Any]) -> None:
+    native = network(plan["mesh"]["nativeRoutingCIDR"], "mesh.nativeRoutingCIDR")
+    mask = plan["cilium"].get("clusterPoolIPv4MaskSize")
+    if type(mask) is not int or not 1 <= mask <= 32:
+        raise PlanError("cilium.clusterPoolIPv4MaskSize must be an integer within 1..32")
+
+    # Every advertised allocation must be disjoint, including nested prefixes.
+    allocated: dict[ipaddress.IPv4Network, str] = {}
+
+    def reserve(value: str, field: str) -> ipaddress.IPv4Network:
+        net = network(value, field)
+        for other, owner in allocated.items():
+            if net.overlaps(other):
+                raise PlanError(f"{field} {net} overlaps {owner} {other}")
+        allocated[net] = field
+        return net
+
+    for rack in plan["fabric"]["racks"]:
+        for vrf, seg in rack["segments"].items():
+            for key in ("prefix", "nodeIPs"):
+                if key in seg:
+                    reserve(seg[key], f"{rack['name']}.{vrf}.{key}")
+
+    for c in plan["clusters"]:
+        name = c["name"]
+        pod = reserve(c["podCIDR"], f"{name}.podCIDR")
+        if not pod.subnet_of(native):
+            raise PlanError(f"{name}: podCIDR outside mesh.nativeRoutingCIDR")
+        if mask < pod.prefixlen or 2 ** (mask - pod.prefixlen) < len(c["nodes"]):
+            raise PlanError(f"{name}: podCIDR {pod} cannot supply a /{mask} per node")
+
+        pools = {
+            key: reserve(value, f"{name}.lbPools.{key}") for key, value in c["lbPools"].items()
+        }
+        if "internal" not in pools:
+            raise PlanError(f"{name}: missing lbPools.internal")
+        if not pools["internal"].subnet_of(native):
+            raise PlanError(f"{name}: lbPools.internal outside mesh.nativeRoutingCIDR")
+
+        # LB IPAM excludes the first and last IP in each pool.
+        fixed = [
+            (f"gatewayIPs.{key}", "public" if key == "edge" else "internal", ip)
+            for key, ip in c.get("gatewayIPs", {}).items()
+        ]
+        if "clustermeshIP" in c:
+            fixed.append(("clustermeshIP", "internal", c["clustermeshIP"]))
+        if name == plan["gitops"]["hub"]:
+            fixed.append(("gitops.metricsIP", "internal", plan["gitops"]["metricsIP"]))
+        used: dict[ipaddress.IPv4Address, str] = {}
+        for key, pool, value in fixed:
+            if pool not in pools:
+                raise PlanError(f"{name}.{key}: missing lbPools.{pool}")
+            ip = usable_ip(value, pools[pool], f"{name}.{key}")
+            if ip in used:
+                raise PlanError(f"{name}.{key}: {ip} already used by {used[ip]}")
+            used[ip] = key
+
+
+def validate_advertisements(model: dict[str, Any]) -> None:
+    """Check coverage at the advertised length, after expanding rack-local filters."""
+    mask = model["cilium"]["clusterPoolIPv4MaskSize"]
+    for leaf in model["leaves"]:
+        for vrf, segment in leaf["segments"].items():
+            if not segment["bgp"]:
+                continue
+            field = f"{leaf['name']}: serverPrefixFilter.{vrf}"
+            rules = []
+            for rule in leaf["serverPrefixFilter"].get(vrf, []):
+                prefix = network(rule["prefix"], field)
+                ge, le = rule.get("ge"), rule.get("le")
+                if not (type(ge) is int and type(le) is int and prefix.prefixlen < ge <= le <= 32):
+                    raise PlanError(f"{field}: invalid ge/le for {prefix}: {ge}/{le}")
+                rules.append((prefix, ge, le))
+
+            # Two complementary rules may cover the same pool. Avoid enumerating /32s.
+            coverage = {
+                length: list(
+                    ipaddress.collapse_addresses(net for net, ge, le in rules if ge <= length <= le)
+                )
+                for length in {mask, 32}
+            }
+            for c in model["clusters"]:
+                nodes = [n for n in c["nodes"] if n["rack"] == leaf["rack"] and n[vrf]]
+                if not nodes:
+                    continue
+                if vrf == "private":
+                    routes = [(c["podCIDR"], mask), (c["lbPools"]["internal"], 32)]
+                    routes.extend((n["private"]["nodeIP"], 32) for n in nodes)
+                else:
+                    routes = [(c["lbPools"]["public"], 32)]
+                for value, length in routes:
+                    net = network(value, c["name"])
+                    if not any(net.subnet_of(allowed) for allowed in coverage[length]):
+                        raise PlanError(
+                            f"{field} does not cover {c['name']} {net} advertised as /{length}"
+                        )
+
+
 def build_model(plan: dict[str, Any]) -> dict[str, Any]:
+    validate_inventory(plan)
+    validate_allocations(plan)
     plan = copy.deepcopy(plan)
     fabric = plan["fabric"]
     vrfs = fabric["vrfs"]
@@ -160,15 +322,12 @@ def build_model(plan: dict[str, Any]) -> dict[str, Any]:
             "uplinks": uplinks,
         }
 
-    native = ipaddress.ip_network(plan["mesh"]["nativeRoutingCIDR"])
     k8s_nodes: list[dict[str, Any]] = []
     seen_ids: set[int] = set()
     for cluster in plan["clusters"]:
         if not 1 <= cluster["id"] <= 255 or cluster["id"] in seen_ids:
             raise PlanError(f"{cluster['name']}: cluster id must be unique and within 1..255")
         seen_ids.add(cluster["id"])
-        if not ipaddress.ip_network(cluster["podCIDR"]).subnet_of(native):
-            raise PlanError(f"{cluster['name']}: podCIDR outside mesh.nativeRoutingCIDR")
 
         # workload clusters join the ClusterMesh; a management cluster does not
         cluster.setdefault("role", "workload")
@@ -186,6 +345,9 @@ def build_model(plan: dict[str, Any]) -> dict[str, Any]:
             if rack_name not in rack_by_name:
                 raise PlanError(f"{node['name']}: unknown rack {rack_name}")
             tors = rack_by_name[rack_name]["tors"]
+            for tor in tors:
+                if cluster["asn"] == tor["asn"]:
+                    raise PlanError(f"{cluster['name']}: local ASN matches ToR {tor['name']}")
             nics = {vrf: [f"{prefix}{i}" for i in range(len(tors))] for vrf, prefix in NIC_PREFIX.items()}
             # Only edge nodes get north-south uplinks; everything else is
             # private-only, which keeps the public attack surface to a few nodes.
@@ -273,7 +435,7 @@ def build_model(plan: dict[str, Any]) -> dict[str, Any]:
     for spine in spines:
         spine["allPorts"] = spine["fabricPorts"]
 
-    return {
+    model = {
         "plan": plan,
         "lab": plan["lab"],
         "images": plan["images"],
@@ -292,6 +454,8 @@ def build_model(plan: dict[str, Any]) -> dict[str, Any]:
         "gitops": plan["gitops"],
         "cilium": plan["cilium"],
     }
+    validate_advertisements(model)
+    return model
 
 
 def render(model: dict[str, Any], check: bool) -> int:

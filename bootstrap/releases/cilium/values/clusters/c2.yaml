@@ -14,6 +14,7 @@ ipv4NativeRoutingCIDR: 10.64.0.0/10
 
 ipam:
   operator:
+    clusterPoolIPv4MaskSize: 24
     clusterPoolIPv4PodCIDRList:
       - 10.102.0.0/16
 

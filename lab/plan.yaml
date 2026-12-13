@@ -34,6 +34,8 @@ versions:
 
 # Cluster-wide Cilium toggles (rendered into per-cluster values).
 cilium:
+  # Per-node PodCIDR prefix length. The private FRR filter must allow it.
+  clusterPoolIPv4MaskSize: 24
   # Pod-to-pod WireGuard. Off so the fabric still sees native pod IPs (easier
   # to debug on the switches); see docs/03-design-decisions.md.
   wireguard: false
