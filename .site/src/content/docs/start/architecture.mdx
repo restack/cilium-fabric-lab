@@ -1,0 +1,33 @@
+---
+title: "Interactive architecture"
+sidebar:
+  order: 2
+tableOfContents: false
+---
+
+import Architecture from '../../../components/Architecture.astro';
+
+Find `c1-cp` in rack 1. Follow its two private links up to `leaf1a` and `leaf1b`. Each switch connects to both spines. Select a traffic overlay below to highlight its path.
+
+<Architecture />
+
+## Trace a request
+
+1. Select **North-south**. Start at `client` on the right. The public Gateway IP `198.19.1.10` has paths through both switches in racks 1 and 2. The last hop reaches an Envoy proxy on an edge node.
+2. Switch to **East-west**. A pod on `c1-w2` can reach a pod on `c2-cp` through the private routing table. The overlay shows the fabric path. Network policy still applies at the endpoints.
+3. Choose **Isolation**. The external client can reach the public Gateway. The border's public table has no route to the internal Gateway or Kubernetes node addresses.
+
+## Locate the control planes
+
+Select **Control planes** to find the private paths used by Argo CD, metrics and ClusterMesh. Then switch to **Clusters & control planes** to see who owns each service.
+
+**Predict the outcome.** If the management cluster pauses, can a new client still use the Gateway?
+
+<details>
+<summary>Compare your answer with the recorded run</summary>
+
+Both public Gateways responded. Existing forwarding and mesh state continued to work while the GitOps hub and central monitoring paused. See the [hub checks](/reference/verification/#clustermesh-and-hub-availability).
+
+</details>
+
+Continue to [the node and port explorer](/start/plan/) or [trace the request on the switches](/labs/gateway/).

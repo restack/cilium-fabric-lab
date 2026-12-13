@@ -1,0 +1,334 @@
+@import "@fontsource/dm-sans/400.css";
+@import "@fontsource/dm-sans/500.css";
+@import "@fontsource/dm-sans/600.css";
+@import "@fontsource/dm-sans/700.css";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
+
+/* The palette of the sibling labs: charcoal surfaces, one lime accent, cyan for information, and orange and red
+   for the rare warning. Dark is the default face. The light face keeps the same roles at calm contrast. */
+:root {
+  --cfl-page: #121416;
+  --cfl-inset: #15181b;
+  --cfl-surface: #1b1f23;
+  --cfl-raised: #22272c;
+  --cfl-hover: #2b3138;
+  --cfl-line: #363e47;
+  --cfl-control: #616c78;
+  --cfl-text: #e6e9ed;
+  --cfl-text-2: #b6bfc9;
+  --cfl-muted: #a0aab6;
+  --cfl-lime: #b2e879;
+  --cfl-lime-hover: #c6f59b;
+  --cfl-lime-dim: #243027;
+  --cfl-lime-line: #4a5d3d;
+  --cfl-lime-ink: #1b2a0d;
+  --cfl-cyan: #70c5d0;
+  --cfl-cyan-dim: #21393e;
+  --cfl-orange: #e1ad7d;
+  --cfl-red: #f2867a;
+  --cfl-figure: #1b1f23;
+
+  --sl-font: "DM Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --sl-font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sl-content-width: 48rem;
+  --sl-text-h1: 2.1rem;
+  --sl-text-h2: 1.5rem;
+  --sl-text-h3: 1.18rem;
+  --sl-text-h4: 1.02rem;
+}
+
+:root,
+:root[data-theme="dark"] {
+  --sl-color-white: #f3f5f7;
+  --sl-color-gray-1: #e6e9ed;
+  --sl-color-gray-2: #d0d6dc;
+  --sl-color-gray-3: #a0aab6;
+  --sl-color-gray-4: #616c78;
+  --sl-color-gray-5: #363e47;
+  --sl-color-gray-6: #1b1f23;
+  --sl-color-black: #121416;
+
+  --sl-color-accent-low: #243027;
+  --sl-color-accent: #b2e879;
+  --sl-color-accent-high: #c6f59b;
+  --sl-color-text-accent: #b2e879;
+  --sl-color-text-invert: #1b2a0d;
+  --sl-color-bg-accent: #b2e879;
+
+  --sl-color-bg-nav: #121416;
+  --sl-color-bg-sidebar: #15181b;
+  --sl-color-bg-inline-code: #22272c;
+  --sl-color-hairline-light: #2b3138;
+  --sl-color-hairline: #2b3138;
+  --sl-color-hairline-shade: #121416;
+
+  --sl-color-blue: #70c5d0;
+  --sl-color-blue-low: #1a2c30;
+  --sl-color-blue-high: #a9e1e8;
+  --sl-color-green: #b2e879;
+  --sl-color-green-low: #1f2a20;
+  --sl-color-green-high: #d4f5b3;
+  --sl-color-orange: #e1ad7d;
+  --sl-color-orange-low: #2e261d;
+  --sl-color-orange-high: #f0d0b0;
+  --sl-color-red: #f2867a;
+  --sl-color-red-low: #2f201f;
+  --sl-color-red-high: #f8c0b8;
+  --sl-color-purple: #b7a0dc;
+  --sl-color-purple-low: #26222f;
+  --sl-color-purple-high: #ddd0f0;
+}
+
+:root[data-theme="light"] {
+  --cfl-surface: #ffffff;
+  --cfl-raised: #f2f4f5;
+  --cfl-hover: #eaeef0;
+  --cfl-line: #d9dee3;
+  --cfl-text: #1b1f23;
+  --cfl-text-2: #3d4650;
+  --cfl-muted: #5d6874;
+  --cfl-lime-dim: #eef7e2;
+  --cfl-lime-line: #b9d79a;
+  --cfl-cyan-dim: #e3f3f5;
+
+  --sl-color-white: #121416;
+  --sl-color-gray-1: #1b1f23;
+  --sl-color-gray-2: #2f363d;
+  --sl-color-gray-3: #5d6874;
+  --sl-color-gray-4: #8f9aa7;
+  --sl-color-gray-5: #d9dee3;
+  --sl-color-gray-6: #eef1f3;
+  --sl-color-gray-7: #f6f7f8;
+  --sl-color-black: #fbfbfa;
+
+  --sl-color-accent-low: #eef7e2;
+  --sl-color-accent: #4d7c0f;
+  --sl-color-accent-high: #365314;
+  --sl-color-text-accent: #3f6212;
+  --sl-color-text-invert: #1b2a0d;
+  --sl-color-bg-accent: #b2e879;
+
+  --sl-color-bg-nav: #fbfbfa;
+  --sl-color-bg-sidebar: #f6f7f8;
+  --sl-color-bg-inline-code: #eef1f3;
+  --sl-color-hairline-light: #e3e7ea;
+  --sl-color-hairline: #e3e7ea;
+  --sl-color-hairline-shade: #e3e7ea;
+
+  --sl-color-blue: #2b7f8a;
+  --sl-color-blue-low: #e6f4f6;
+  --sl-color-blue-high: #1d5960;
+  --sl-color-green: #4d7c0f;
+  --sl-color-green-low: #eef7e2;
+  --sl-color-green-high: #365314;
+  --sl-color-orange: #a86224;
+  --sl-color-orange-low: #f8efe6;
+  --sl-color-orange-high: #7a4518;
+  --sl-color-red: #b9473b;
+  --sl-color-red-low: #fbeceb;
+  --sl-color-red-high: #8a3128;
+  --sl-color-purple: #6f56a0;
+  --sl-color-purple-low: #f2eef8;
+  --sl-color-purple-high: #4e3c73;
+}
+
+body {
+  letter-spacing: 0;
+  font-feature-settings: "ss01", "tnum";
+}
+
+a {
+  text-underline-offset: 0.2em;
+  text-decoration-thickness: 1px;
+}
+
+/* Header: one hairline, the lime mark, and "Lab" in the accent as the sibling labs write their names. */
+.header {
+  border-block-end: 1px solid var(--sl-color-hairline);
+}
+
+.site-title {
+  gap: 0.6rem;
+  color: var(--sl-color-white);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+
+
+/* Sidebar: quiet labels, and the current page as the sibling labs mark a selected item. */
+.sidebar-pane {
+  border-inline-end: 1px solid var(--sl-color-hairline);
+}
+
+.sidebar-content .top-level > li > details > summary .group-label > .large,
+.sidebar-content details summary .group-label span {
+  color: var(--sl-color-gray-3);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.sidebar-content a {
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--sl-color-gray-2);
+  font-size: 0.875rem;
+}
+
+.sidebar-content a:hover {
+  background: var(--cfl-hover);
+  color: var(--sl-color-white);
+}
+
+.sidebar-content a[aria-current="page"],
+.sidebar-content a[aria-current="page"]:hover {
+  border-color: var(--cfl-lime-line);
+  background: var(--cfl-lime-dim);
+  color: var(--sl-color-text-accent);
+  font-weight: 600;
+}
+
+/* The topic switcher of starlight-sidebar-topics reads as the workspace list of the sibling labs. */
+.starlight-sidebar-topics a {
+  border-radius: 6px;
+}
+
+.starlight-sidebar-topics a[aria-current="page"],
+.starlight-sidebar-topics a.starlight-sidebar-topics-current {
+  border: 1px solid var(--cfl-lime-line);
+  background: var(--cfl-lime-dim);
+  color: var(--sl-color-text-accent);
+}
+
+/* Content. */
+.sl-markdown-content :is(h1, h2, h3, h4) {
+  color: var(--sl-color-white);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.sl-markdown-content .sl-heading-wrapper.level-h2 {
+  padding-block-end: 0.45rem;
+  border-block-end: 1px solid var(--sl-color-hairline);
+}
+
+.sl-markdown-content .sl-anchor-link {
+  opacity: 0.45;
+}
+
+.content-panel + .content-panel,
+.right-sidebar {
+  border-color: var(--sl-color-hairline);
+}
+
+.sl-markdown-content a:not(:where(.not-content *)) {
+  color: var(--sl-color-text-accent);
+}
+
+.sl-markdown-content blockquote {
+  border-inline-start: 2px solid var(--cfl-cyan);
+  border-radius: 0 5px 5px 0;
+  background: var(--cfl-cyan-dim);
+  color: var(--sl-color-gray-2);
+}
+
+.sl-markdown-content code:not(:where(.expressive-code *)) {
+  border: 1px solid var(--cfl-line);
+  border-radius: 4px;
+  background: var(--sl-color-bg-inline-code);
+  color: var(--sl-color-gray-1);
+  font-size: 0.86em;
+  overflow-wrap: break-word;
+}
+
+
+/* Tables read as the panels of the sibling labs: a raised header, hairlines, and mono figures. */
+/* Tables stay blocks that scroll on their own, so a wide one never widens the page. Hairlines between rows and a
+   quiet header row carry the structure, with no box that the table's own width could leave half filled. */
+.sl-markdown-content table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 0.86rem;
+}
+
+.sl-markdown-content table :is(th, td) {
+  border: 0;
+  border-block-end: 1px solid var(--sl-color-hairline);
+  padding: 0.5rem 0.9rem 0.5rem 0;
+}
+
+.sl-markdown-content table th {
+  border-block-end-color: var(--cfl-line);
+  color: var(--sl-color-gray-3);
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  text-align: start;
+}
+
+/* Use the same subdued edge for each aside. */
+.starlight-aside {
+  border-inline-start-width: 1px;
+  border-radius: 0 6px 6px 0;
+}
+
+/* Buttons: the lime primary with dark ink, and a hairline secondary. */
+.sl-link-button.primary {
+  border: 1px solid var(--cfl-lime);
+  border-radius: 6px;
+  background: var(--cfl-lime);
+  color: var(--cfl-lime-ink);
+  font-weight: 600;
+}
+
+.sl-link-button.primary:hover {
+  border-color: var(--cfl-lime-hover);
+  background: var(--cfl-lime-hover);
+  color: var(--cfl-lime-ink);
+}
+
+.sl-link-button.minimal,
+.sl-link-button.secondary {
+  border: 1px solid var(--cfl-line);
+  border-radius: 6px;
+  padding-inline: 1.25rem;
+  color: var(--sl-color-white);
+}
+
+.sl-link-button.minimal:hover,
+.sl-link-button.secondary:hover {
+  border-color: var(--sl-color-gray-4);
+  background: var(--cfl-hover);
+}
+
+
+.sl-markdown-content {
+  overflow-wrap: anywhere;
+}
+.sl-markdown-content img {
+  border-radius: .45rem;
+  border: 1px solid var(--sl-color-hairline);
+}
+.sl-markdown-content :is(td, th) {
+  overflow-wrap: normal;
+}
+.sl-markdown-content td code {
+  overflow-wrap: anywhere;
+}
+:root[data-has-hero] main .sl-container {
+  max-width: 68rem;
+}
+:root[data-has-hero] .content-panel + .content-panel {
+  border: none;
+}
+:root { scrollbar-color: var(--sl-color-gray-4) var(--sl-color-bg); }
+:focus-visible { outline: 2px solid var(--sl-color-text-accent); outline-offset: 3px; }
+::selection { color: var(--cfl-lime-ink); background: var(--cfl-lime); }
+
+:root:has(.explorer) { --sl-content-width: 68rem; }

@@ -3,6 +3,7 @@
 </p>
 
 <p align="center">
+  <a href="https://restack.github.io/cilium-fabric-lab/">Interactive tutorial</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="docs/01-architecture.md">Architecture</a> ·
   <a href="docs/05-verification.md">Experiments</a> ·

@@ -1,0 +1,95 @@
+---
+const switches = [
+  ['spine1', 46, 24, 'core'], ['spine2', 278, 24, 'core'],
+  ['leaf1a', 46, 142, 'left'], ['leaf1b', 278, 142, 'right'],
+];
+const links = [
+  ['M85 142 V66', 'left'], ['M143 142 C143 102 317 106 317 66', 'left'],
+  ['M375 142 V66', 'right'], ['M317 142 C317 102 143 106 143 66', 'right'],
+  ['M180 259 V239 Q180 222 163 222 H132 Q114 222 114 204 V184', 'left'],
+  ['M280 259 V239 Q280 222 297 222 H328 Q346 222 346 204 V184', 'right'],
+];
+---
+<figure data-fabric>
+  <svg viewBox="0 0 460 321" role="img" aria-label="Rack 1. The private links of c1-cp each lead to a separate switch with paths to both spines.">
+    <g fill="none" stroke="var(--sl-color-hairline)" stroke-width="1.5">
+      <path d="M7 117H29L55 91H66V66M184 45H202L222 25H238L258 45H278M394 66V91L420 117H453"/>
+      <path d="M46 163H17V245L39 267H61M414 163H443V245L421 267H399M114 184V199L85 228V279H121M346 184V199L375 228V279H339"/>
+      {[ [7,117],[453,117],[61,267],[399,267] ].map(([cx,cy]) => <circle cx={cx} cy={cy} r="3"/>)}
+    </g>
+    {links.map(([d, side], i) => (
+      <g class={side} fill="none" stroke-linecap="round">
+        {i === 3 && <path d={d} stroke="var(--sl-color-bg)" stroke-width="10"/>}
+        <path d={d} stroke="currentColor" stroke-width="2.4" opacity=".66"/>
+        <path d={d} class="packets" stroke="currentColor" stroke-width="4" style={'animation-delay: -'+i*.37+'s'}/>
+      </g>
+    ))}
+    {switches.map(([name, x, y, side]) => (
+      <g class={String(side)} transform={'translate('+x+' '+y+')'}>
+        <path d="M0 5L10 -5H141L131 5Z" fill="var(--cfl-raised)" stroke="currentColor" opacity=".65"/>
+        <path d="M131 5L141 -5V32L131 42Z" fill="var(--sl-color-gray-5)" stroke="currentColor" opacity=".65"/>
+        <rect y="5" width="131" height="37" rx="4" fill="var(--cfl-surface)" stroke="currentColor" stroke-width="1.4"/>
+        <text x="12" y="29" fill="var(--sl-color-white)">{name}</text>
+        {[0,1,2,3].map(i => <path d={'M'+(90+i*9)+' 19v4m0 4v4'} stroke={i===3?'currentColor':'var(--sl-color-gray-4)'} stroke-width="6"/>)}
+      </g>
+    ))}
+    <rect x="121" y="259" width="218" height="48" rx="6" fill="var(--cfl-surface)" stroke="var(--sl-color-gray-4)" stroke-width="1.5"/>
+    <text x="230" y="289" text-anchor="middle" fill="var(--sl-color-white)">c1-cp</text>
+    {['left', 'right'].map((side,i) => (
+      <g class={side} fill="currentColor">
+        <rect x={173+i*100} y="256" width="14" height="6" rx="2"/>
+        <text x={155+i*150} y="288" font-size="14" text-anchor="middle">prv{i}</text>
+      </g>
+    ))}
+    <path class="cut" d="M130 214l16 16m0 -16l-16 16" stroke="var(--sl-color-red)" stroke-width="4" stroke-linecap="round"/>
+  </svg>
+  <figcaption>
+    <span aria-live="polite">Host ECMP · 2 paths</span>
+    <button type="button" data-toggle title="Simulate a link change in this diagram" hidden>Disconnect prv0</button>
+    <button type="button" data-play hidden aria-label="Pause packet animation">
+      <svg aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
+        <path class="pause" d="M3 2h3v12H3zm7 0h3v12h-3z"/><path class="play" d="M3 2l11 6-11 6z"/>
+      </svg>
+    </button>
+  </figcaption>
+</figure>
+<script>
+  const fabric = document.querySelector<HTMLElement>('[data-fabric]')!;
+  const toggle = fabric.querySelector<HTMLButtonElement>('[data-toggle]')!;
+  const play = fabric.querySelector<HTMLButtonElement>('[data-play]')!;
+  toggle.hidden = play.hidden = false;
+  toggle.addEventListener('click', () => {
+    const down = fabric.classList.toggle('down');
+    toggle.textContent = down ? 'Restore prv0' : 'Disconnect prv0';
+    fabric.querySelector('span')!.textContent = down ? 'Host ECMP · prv1 only' : 'Host ECMP · 2 paths';
+  });
+  play.addEventListener('click', () => {
+    const paused = fabric.classList.toggle('paused');
+    play.setAttribute('aria-label', paused ? 'Resume packet animation' : 'Pause packet animation');
+  });
+</script>
+<style>
+  figure { width: min(100%, 29rem); margin: auto; }
+  figure > svg { width: 100%; display: block; font: 500 16px var(--sl-font-mono); }
+  .core { color: var(--sl-color-gray-3); }
+  .left { color: var(--sl-color-blue); }
+  .right { color: var(--sl-color-text-accent); }
+  .packets { stroke-dasharray: 6 92; animation: packets 1.9s linear infinite; }
+  .down .left .packets, .cut, .play, .paused .pause { display: none; }
+  .down .left { color: var(--sl-color-gray-4); }
+  .down .cut, .paused .play { display: block; }
+  .paused .packets { animation-play-state: paused; }
+  @keyframes packets { to { stroke-dashoffset: -98; } }
+  figcaption { display: flex; justify-content: center; align-items: center; gap: .5rem; padding-top: .7rem; }
+  span { color: var(--sl-color-gray-3); font: .8rem var(--sl-font-mono); margin-right: .3rem; }
+  button { cursor: pointer; background: transparent; color: var(--sl-color-gray-2); border: 1px solid var(--cfl-line); border-radius: 6px; height: 2.3rem; padding: 0 .7rem; font: 500 .82rem var(--sl-font); }
+  button svg { display: block; }
+  button:hover { background: var(--cfl-hover); color: var(--sl-color-white); }
+  @media(max-width: 410px) {
+    span { font-size: .7rem; margin: 0; }
+    button { padding: 0 .5rem; font-size: .78rem; }
+  }
+  @media(prefers-reduced-motion: reduce) {
+    .packets, [data-play] { display: none; }
+  }
+</style>

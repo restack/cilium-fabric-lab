@@ -1,0 +1,30 @@
+---
+title: "From plan to switch port"
+sidebar:
+  order: 3
+---
+
+import Inventory from '../../../components/Inventory.astro';
+
+The generator turns [one plan](https://github.com/restack/cilium-fabric-lab/blob/main/lab/plan.yaml) into switch configurations, K3s node labels and Cilium peers. Pick a node to match its generated BGP sessions to the physical links in the emulated topology.
+
+<Inventory />
+
+## Find the cable used in the fault test
+
+1. Choose `c1-w2`. It belongs to cluster `c1`, but its two switches live in rack 2. The selector `rack2-edge` matches both its zone and its edge label.
+2. Find `pub0`. The far end is `leaf2a:eth11`. This is the [single cable experiment](/labs/link-loss/). Traffic can still use `pub1` on the other switch.
+3. Select `c1-cp`. Only two private sessions remain. Without an edge label, this node cannot advertise the public Gateway.
+
+## Check the generated files offline
+
+From the repository root, use the node name to follow the same mapping.
+
+```bash
+grep 'c1-w2:' lab/fabric.clab.yml
+grep -E 'topology.kubernetes.io/zone|fabric.lab/edge' lab/configs/c1-w2/config.yaml
+grep -A28 'name: rack2-edge' bootstrap/releases/cilium-fabric/values/clusters/c1.yaml
+just lab check
+```
+
+To change the topology, edit the plan and regenerate the output. The [IP plan](/reference/ip-plan/#validating-changes) explains which changes the generator rejects. [Quick start](/start/quick-start/) takes you from the validated plan to a running lab.

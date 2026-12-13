@@ -1,0 +1,21 @@
+<script is:inline>
+  (() => {
+    let mode = 'dark';
+    try { mode = localStorage.getItem('cilium-theme') || mode; } catch {}
+    const system = matchMedia('(prefers-color-scheme: light)');
+    function update() {
+      const light = mode === 'light' || (mode === 'auto' && system.matches);
+      document.documentElement.dataset.theme = light ? 'light' : 'dark';
+      document.querySelectorAll('lab-theme select').forEach(el => el.value = mode);
+    }
+    update();
+    system.addEventListener('change', update);
+    document.addEventListener('DOMContentLoaded', update);
+    document.addEventListener('change', event => {
+      if (!event.target.matches('lab-theme select')) return;
+      mode = event.target.value;
+      try { localStorage.setItem('cilium-theme', mode); } catch {}
+      update();
+    });
+  })();
+</script>

@@ -23,3 +23,12 @@ __pycache__/
 # Claude Code local settings
 .claude/settings.local.json
 CLAUDE.local.md
+
+# Tutorial site build outputs and generated copies of repository docs
+.site/node_modules/
+.site/.astro/
+.site/dist/
+.site/src/content/docs/reference/
+.site/public/architecture.html
+.site/public/figures/
+.site/src/generated/

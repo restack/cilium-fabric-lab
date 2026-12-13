@@ -1,0 +1,62 @@
+---
+import { withBase } from '../../scripts/site.mjs';
+const url = withBase('/architecture.html');
+---
+<div class="explorer not-content">
+  <iframe title="Interactive Cilium Fabric Lab topology" src={url} height="720"></iframe>
+  <a href={url} target="_blank" rel="noopener">Open this view in a new tab</a>
+</div>
+
+<script>
+  const frame = document.querySelector<HTMLIFrameElement>('.explorer iframe')!;
+  const link = document.querySelector<HTMLAnchorElement>('.explorer a')!;
+  const views = ['ns', 'ew', 'ctl', 'iso', 'logic'];
+  function mount() {
+    const doc = frame.contentDocument!;
+    if (!doc.getElementById('topo') || doc.getElementById('site-theme')) return;
+    const win = frame.contentWindow!;
+    const theme = doc.createElement('style');
+    theme.id = 'site-theme';
+    doc.head.append(theme);
+    const apply = () => {
+      const dark = document.documentElement.dataset.theme === 'dark';
+      theme.textContent = `
+        :root {
+          --primary: #b2e879; --primary-foreground: #1b2a0d;
+          ${dark ? `
+            --background: #15181b; --foreground: #e6e9ed; --border: #4c5662;
+            --muted: #262b31; --muted-foreground: #b6bfc9; --card: #1b1f23;
+            --secondary: #22272c; --secondary-foreground: #e6e9ed;
+            --accent: #363e47; --accent-foreground: white;
+            --chart-1: #87b6ff; --chart-2: #70d6db; --chart-3: #e1ad7d;
+            --chart-4: #b7a0dc; --chart-5: #f2867a; --destructive: #f2867a;
+          ` : ''}
+        }
+        h1 { display: none; }
+        button { min-height: 34px; }
+        .cap { font-size: 14px; }
+        .diagram svg { min-width: 860px; }
+        svg.focus .base { opacity: .54; }
+      `;
+    };
+    apply();
+    new MutationObserver(apply).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    const update = () => {
+      link.hash = win.location.hash;
+    };
+    win.addEventListener('hashchange', update);
+    if (views.includes(location.hash.slice(1))) win.location.replace(link.pathname + location.hash);
+    update();
+    new ResizeObserver(() => {
+      frame.style.height = Math.ceil(doc.body.getBoundingClientRect().height) + 2 + 'px';
+    }).observe(doc.body);
+  }
+  frame.addEventListener('load', mount);
+  mount();
+</script>
+
+<style>
+  iframe { display: block; width: 100%; border: 0; }
+  .explorer { border: 1px solid var(--sl-color-hairline); border-radius: .5rem; overflow: hidden; }
+  a { display: block; padding: .75rem 1rem; font-size: .875rem; border-top: 1px solid var(--sl-color-hairline); }
+</style>

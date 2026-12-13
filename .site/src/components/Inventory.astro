@@ -1,0 +1,59 @@
+---
+import { nodes } from '../generated/inventory.json';
+import { repo } from '../../scripts/site.mjs';
+const selected = 'c1-w2';
+---
+<section class="inventory not-content" aria-label="Node connections">
+  <label for="node">K3s node</label>
+  <select id="node">
+    {nodes.map(({ name, rack }) => <option value={name} selected={name === selected}>{name} · {rack}</option>)}
+  </select>
+  <div aria-live="polite">
+    {nodes.map(({ name, selector, source, asn, sessions }) => (
+      <div data-node={name} hidden={name !== selected}>
+        <p>Local AS {asn} · <a href={repo + '/blob/main/' + source}>{selector}</a> · {sessions.length} sessions</p>
+        <div class="scroll">
+          <table aria-label={'BGP peers of ' + name}>
+            <thead><tr><th>NIC / VRF</th><th>Switch port</th><th>Peer IP / AS</th></tr></thead>
+            <tbody>
+              {sessions.map(({ nic, port, vrf, address, asn }) => (
+                <tr>
+                  <td>{nic}<small>{vrf}</small></td>
+                  <td>{port}</td>
+                  <td>{address}<small>AS {asn}</small></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    ))}
+  </div>
+</section>
+<script>
+  const select = document.querySelector<HTMLSelectElement>('#node')!;
+  function showNode() {
+    document.querySelectorAll<HTMLElement>('[data-node]').forEach(el => {
+      el.hidden = el.dataset.node !== select.value;
+    });
+  }
+  select.addEventListener('change', showNode);
+  showNode();
+</script>
+<style>
+  .inventory { padding: 1rem; border: 1px solid var(--sl-color-hairline); border-radius: .5rem; background: var(--sl-color-bg-sidebar); }
+  label { font-weight: 600; }
+  select { padding: .45rem; font: inherit; font-size: .92rem; border-radius: .35rem; background: var(--sl-color-bg); color: var(--sl-color-white); margin-left: .75rem; }
+  p { font-size: .9rem; margin-block: 1rem; }
+  a { color: var(--sl-color-text-accent); }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; white-space: nowrap; text-align: left; border-collapse: collapse; }
+  th { font-size: .83rem; color: var(--sl-color-gray-3); }
+  td { font: .83rem var(--sl-font-mono); border-top: 1px solid var(--sl-color-hairline); }
+  td, th { padding: .6rem .95rem .6rem 0; }
+  small { display: block; color: var(--sl-color-gray-3); font-size: .74rem; }
+  @media(max-width: 32rem) {
+    .inventory { padding: .75rem; }
+    td, th { padding-right: .4rem; font-size: .76rem; }
+  }
+</style>

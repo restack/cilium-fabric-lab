@@ -1,0 +1,32 @@
+{
+  "name": "cilium-fabric-lab-site",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.23.4"
+  },
+  "scripts": {
+    "sync": "node scripts/sync.mjs",
+    "dev": "npm run sync && astro dev",
+    "build": "npm run sync && astro build && node scripts/check.mjs",
+    "preview": "astro preview",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@astrojs/markdown-remark": "7.4.0",
+    "@astrojs/sitemap": "3.7.8",
+    "@astrojs/starlight": "0.43.3",
+    "@fontsource/dm-sans": "5.3.1",
+    "@fontsource/ibm-plex-mono": "5.3.2",
+    "astro": "7.5.1",
+    "parse5": "8.1.1",
+    "starlight-image-zoom": "0.16.3",
+    "starlight-sidebar-topics": "0.9.0",
+    "yaml": "2.9.1"
+  },
+  "overrides": {
+    "svgo": {
+      "css-what": "8.1.0"
+    }
+  }
+}

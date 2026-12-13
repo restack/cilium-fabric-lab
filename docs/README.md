@@ -1,6 +1,6 @@
 # Cilium Fabric Lab documentation
 
-[Project overview](../README.md) · [Run the lab](04-runbook.md#bring-up) · [Inspect a running lab](04-runbook.md#inspect-a-running-lab) · [Troubleshooting](04-runbook.md#troubleshooting)
+[Project overview](../README.md) · [Interactive tutorial](https://restack.github.io/cilium-fabric-lab/start/) · [Run the lab](04-runbook.md#bring-up) · [Inspect a running lab](04-runbook.md#inspect-a-running-lab) · [Troubleshooting](04-runbook.md#troubleshooting)
 
 The default plan puts seven nodes in four racks. A pair of switches serves
 each rack. Two workload clusters share selected services across the fabric,

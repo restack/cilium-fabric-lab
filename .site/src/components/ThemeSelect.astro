@@ -1,0 +1,21 @@
+---
+import Select from '@astrojs/starlight/components/Select.astro';
+import { Icon } from '@astrojs/starlight/components';
+---
+<lab-theme>
+  <Select label="Color theme" width="6.25em" options={[
+    { label: 'Dark', selected: true, value: 'dark' },
+    { label: 'Light', selected: false, value: 'light' },
+    { label: 'Auto', selected: false, value: 'auto' },
+  ]}>
+    <Fragment slot="icon">
+      <Icon name="sun" class="day" />
+      <Icon name="moon" class="night" />
+    </Fragment>
+  </Select>
+</lab-theme>
+<style>
+  :global([data-theme=dark] lab-theme .day), :global([data-theme=light] lab-theme .night) {
+    display: none;
+  }
+</style>

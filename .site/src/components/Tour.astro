@@ -1,0 +1,77 @@
+---
+import { clusters, workloads, spines, leaves, nodes } from '../generated/inventory.json';
+import { Icon } from '@astrojs/starlight/components';
+import { withBase } from '../../scripts/site.mjs';
+
+const stats = [
+  [clusters, 'Kubernetes clusters', '1 hub, ' + workloads + ' workloads'],
+  [nodes.length, 'K3s nodes', nodes.filter((n) => n.sessions.some(s => s.vrf === 'public')).length + ' edge nodes'],
+  [leaves + spines, 'FRR routers', spines + ' spines, ' + leaves + ' leaves'],
+  [nodes.flatMap(n => n.sessions).length, 'Node BGP sessions', 'Private and public VRFs'],
+];
+const lessons = [
+  ['Read the topology', 'Locate both uplinks on a node and trace a client request to a Gateway.', '/start/architecture/'],
+  ['Build the lab', 'Check the plan offline, then bring up the fabric, Cilium and Argo CD.', '/start/quick-start/'],
+  ['Follow a packet', 'Find all four paths to one public IP and identify the cluster that answered.', '/labs/gateway/'],
+  ['Compare three failures', 'Read the timeout timeline before deciding which links to restore first.', '/labs/link-loss/'],
+  ['Test a cluster outage', 'Measure the gap between a frozen backend and its removal from the cache.', '/labs/cluster-outage/'],
+  ['Operate the platform', 'Publish a change, inspect the hub and check recovery.', '/operations/'],
+];
+---
+<div class="tour not-content">
+  <dl>
+    {stats.map(([n, label, note]) => (
+      <div><dt>{label}</dt><dd>{n}<small>{note}</small></dd></div>
+    ))}
+  </dl>
+  <section>
+    <div>
+      <h2>Inside the lab</h2>
+      <p>Start in the browser with the interactive topology and recorded results. The hands-on exercises use a disposable Linux host.</p>
+      <a class="more" href={withBase('/reference/')}>Browse the reference <Icon name="right-arrow" /></a>
+    </div>
+    <ol>
+      {lessons.map(([title, description, url], i) => (
+        <li><a href={withBase(url)}>
+          <span>0{i+1}</span><div><strong>{title}</strong><p>{description}</p></div><Icon name="right-arrow" />
+        </a></li>
+      ))}
+    </ol>
+  </section>
+  <footer>
+    <a href={withBase('/concepts/')}>Networking concepts</a>
+    <a href={withBase('/labs/')}>All experiments</a>
+    <a href="https://rdma.restack.tech/">RDMA Fabric Lab <Icon name="external" /></a>
+  </footer>
+</div>
+<style>
+  dl { display: grid; grid-template-columns: repeat(4, 1fr); border-block: 1px solid var(--sl-color-hairline-light); }
+  dl div { padding: 1rem 1.25rem; }
+  dl div + div { border-inline-start: 1px solid var(--sl-color-hairline-light); }
+  dt { color: var(--sl-color-gray-2); font-size: .86rem; }
+  dd { font: 500 1.8rem/1.6 var(--sl-font-mono); color: var(--sl-color-white); }
+  small, li span { display: block; color: var(--sl-color-gray-3); font: .76rem/1.5 var(--sl-font-mono); }
+  section { display: grid; gap: 2rem; grid-template-columns: 1fr 1.85fr; margin-block: 3rem; }
+  h2 { font-size: 1.85rem; letter-spacing: -.025em; margin-bottom: 1rem; }
+  section > div p { max-width: 34ch; color: var(--sl-color-gray-2); }
+  .tour a { color: var(--sl-color-text-accent); }
+  .more, footer a { display: inline-flex; align-items: center; gap: .5rem; }
+  .more { margin-top: 1rem; }
+  ol { list-style: none; padding: 0; }
+  li + li { border-top: 1px solid var(--sl-color-hairline); }
+  li a { display: grid; align-items: baseline; grid-template-columns: auto 1fr auto; gap: 1rem; text-decoration: none; padding-block: 1rem; }
+  li:first-child a { padding-top: 0; }
+  li strong { font-size: 1.12rem; color: var(--sl-color-white); }
+  li a:hover strong, li a:hover span { color: var(--sl-color-text-accent); }
+  li p { font-size: .95rem; color: var(--sl-color-gray-3); line-height: 1.55; }
+  footer { display: flex; flex-wrap: wrap; gap: 1.5rem; font-size: .9rem; }
+  @media(max-width: 48rem) {
+    dl { grid-template-columns: 1fr 1fr; }
+    dl div { padding: .85rem .5rem; }
+    dl div:nth-child(odd) { border-left: 0; }
+    dl div:nth-child(n+3) { border-top: 1px solid var(--sl-color-hairline); }
+    small { font-size: .7rem; }
+    section { grid-template-columns: 1fr; margin-block: 2rem; }
+    section > div p { max-width: none; }
+  }
+</style>
