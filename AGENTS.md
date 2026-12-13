@@ -1,4 +1,4 @@
-# Cilium Fabric - BGP/EVPN Multi-Cluster Kubernetes
+# Cilium Fabric Lab - BGP/EVPN Multi-Cluster Kubernetes
 
 > Emulated bare-metal IDC (FRR EVPN/VXLAN leaf-spine, two ToRs per rack, K3s
 > nodes dual-homed with L3 ECMP) running Cilium with BGP-advertised node IPs,

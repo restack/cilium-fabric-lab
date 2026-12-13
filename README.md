@@ -1,4 +1,4 @@
-# Cilium Fabric
+# Cilium Fabric Lab
 
 BGP-routed, multi-cluster Kubernetes on an emulated bare-metal IDC:
 an FRR EVPN/VXLAN leaf-spine fabric with a ToR pair per rack, two K3s workload
