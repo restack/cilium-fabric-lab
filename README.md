@@ -1,4 +1,4 @@
-# Cilium Fabric Lab
+# Cilium Fabric
 
 BGP-routed, multi-cluster Kubernetes on an emulated bare-metal IDC:
 an FRR EVPN/VXLAN leaf-spine fabric with a ToR pair per rack, two K3s workload
@@ -41,6 +41,35 @@ To combine them, make one cluster per compute fabric the training cluster
 attach to the rails through Multus and the NVIDIA Network Operator. Inference
 stays in the other clusters, joined by the ClusterMesh. See
 [docs/06-multi-cluster-guidelines.md](docs/06-multi-cluster-guidelines.md#training-clusters-and-the-compute-fabric).
+
+## Deployability
+
+Emulated, not simulated: FRR, K3s, Cilium and Argo CD run unmodified, and
+only the servers and switches are containers. BGP sessions, ECMP and failover
+timings come from the real software.
+
+| Layer | On bare metal |
+|-------|---------------|
+| `bootstrap/` (Helmfile: Cilium, BGP and LB IPAM resources, Argo CD) | Deploys as is, rendered from the same plan |
+| `platform/` (Argo CD ApplicationSets, Gateways, observability) | Deploys as is; the demo workloads are optional |
+| Switch configs (`lab/configs/<router>/`) | `frr.conf` is reusable on FRR-based NOSes (SONiC, Cumulus). The VRF, VXLAN and bridge setup in `init.sh` is Linux `ip` commands and needs a per-NOS renderer; other vendors need a translation |
+| Host networking (`lab/scripts/node-init.sh`) | Lab only: it runs as the container's PID 1. On bare metal the same settings (`node0`, `/32` on the uplinks, ECMP routes, sysctls) belong in netplan or systemd-networkd, rendered from the plan |
+| K3s config (`lab/configs/<node>/config.yaml`) | Usable as `/etc/rancher/k3s/config.yaml`; installing the OS, packages and Kubernetes on bare metal is not covered |
+
+Lab-only settings to replace before a real deployment:
+
+- `cilium.containerNodes: false` in the plan (cgroup root, bandwidth manager)
+- the `fabric.lab` label domain, with a domain you own
+- the in-fabric soft-serve with anonymous push, with your Git server
+- the default K3s token, the `client` / `ops` hosts and the management bridge
+- Argo CD `server.insecure` (the ops Gateway has no TLS yet)
+- the mesh CA in `bootstrap/secrets/`, with a secret manager
+- the default StorageClass (K3s `local-path`)
+
+Host provisioning for a GPU region (inventory, interface naming, containerd,
+kubeadm) is what the fleet code of
+[rdma-fabric-lab](https://github.com/ziwon/rdma-fabric-lab) does; the two
+combine.
 
 ## Quick start
 

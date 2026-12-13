@@ -1,13 +1,13 @@
 set quiet
 
-# Cilium Fabric Lab - BGP/EVPN multi-cluster Kubernetes on an emulated IDC
+# Cilium Fabric - BGP/EVPN multi-cluster Kubernetes on an emulated IDC
 
 mod lab 'lab'
 mod bootstrap 'bootstrap'
 mod platform 'platform'
 
 default:
-    echo "Cilium Fabric Lab"
+    echo "Cilium Fabric"
     echo ""
     echo "  just up       fabric -> clusters -> Cilium/BGP -> Argo CD -> platform"
     echo "  just verify   end-to-end checks (fabric, BGP, isolation, mesh, failover)"
