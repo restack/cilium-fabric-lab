@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-labelledby="title desc">
+  <title id="title">Cilium Fabric Lab</title>
+  <desc id="desc">The frontend fabric of a GPU data center, built, broken and measured on one host with real FRR, K3s, Cilium and Argo CD. Two spines feed four racks, each with a pair of ToR leaves. Every Kubernetes node has one routed uplink to each ToR of its rack, so when ToR 1a is powered off, rack 1 keeps running on ToR 1b. 108 of 108 checks passed on a lab built from scratch, and a ToR power-off cost at most 1 of about 145 requests.</desc>
+  <defs>
+    <radialGradient id="glow" cx="22%" cy="40%" r="55%">
+      <stop offset="0" stop-color="#485cf9" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#485cf9" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <style>
+    .sans { font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; }
+    .mono { font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .strong { fill: #f3f4f8; }
+    .ink { fill: #e6e8ef; }
+    .muted { fill: #9fa6b8; }
+    .lime { fill: #b2e879; }
+    .danger { fill: #f2867a; }
+    .box { fill: #1c1f29; stroke: #626a80; stroke-width: 1.5; }
+    .uplink { stroke: #626a80; stroke-width: 1; opacity: 0.55; }
+    .prv { stroke: #70c5d0; stroke-width: 2; }
+    .cut { stroke: #f2867a; stroke-width: 2; stroke-dasharray: 5 5; opacity: 0.7; }
+  </style>
+
+  <rect x="0.75" y="0.75" width="1198.5" height="418.5" rx="9" fill="#0c0d12" stroke="#303545" stroke-width="1.5"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="418.5" rx="9" fill="url(#glow)"/>
+
+  <g id="title-block" class="sans">
+    <text x="56" y="92" class="mono lime" font-size="18" letter-spacing="1.5">EVPN · BGP · CILIUM · DUAL TOR</text>
+    <text x="56" y="164" class="strong" font-size="66" font-weight="700" letter-spacing="-1.3"><tspan class="lime">Cilium</tspan> Fabric Lab</text>
+    <text x="56" y="214" class="ink" font-size="25">The frontend fabric of a GPU data center,</text>
+    <text x="56" y="248" class="ink" font-size="25">built, broken and measured on one host.</text>
+    <text x="56" y="282" class="muted" font-size="22">Real FRR, K3s, Cilium and Argo CD. No simulators.</text>
+    <line x1="56" y1="322" x2="600" y2="322" stroke="#303545" stroke-width="1.5"/>
+    <circle cx="62" cy="352" r="5" fill="#b2e879"/>
+    <text x="78" y="358" class="mono ink" font-size="19">108/108 checks passed from scratch</text>
+    <text x="56" y="388" class="mono muted" font-size="18">ToR power-off · ≤1 of ~145 requests lost</text>
+  </g>
+
+  <g id="fabric" class="sans" transform="translate(664 40)">
+    <rect x="0" y="0" width="480" height="340" rx="7" fill="#15171f" stroke="#303545" stroke-width="1.5"/>
+    <text x="20" y="34" class="mono muted" font-size="18">one host · 10 FRR routers · 7 K3s nodes</text>
+
+    <!-- spine to ToR hairlines: every ToR has one link to each spine -->
+    <g id="underlay">
+      <line x1="150" y1="92" x2="44" y2="146" class="uplink"/>
+      <line x1="150" y1="92" x2="96" y2="146" class="uplink"/>
+      <line x1="150" y1="92" x2="156" y2="146" class="uplink"/>
+      <line x1="150" y1="92" x2="208" y2="146" class="uplink"/>
+      <line x1="150" y1="92" x2="268" y2="146" class="uplink"/>
+      <line x1="150" y1="92" x2="320" y2="146" class="uplink"/>
+      <line x1="150" y1="92" x2="380" y2="146" class="uplink"/>
+      <line x1="150" y1="92" x2="432" y2="146" class="uplink"/>
+      <line x1="330" y1="92" x2="44" y2="146" class="uplink"/>
+      <line x1="330" y1="92" x2="96" y2="146" class="uplink"/>
+      <line x1="330" y1="92" x2="156" y2="146" class="uplink"/>
+      <line x1="330" y1="92" x2="208" y2="146" class="uplink"/>
+      <line x1="330" y1="92" x2="268" y2="146" class="uplink"/>
+      <line x1="330" y1="92" x2="320" y2="146" class="uplink"/>
+      <line x1="330" y1="92" x2="380" y2="146" class="uplink"/>
+      <line x1="330" y1="92" x2="432" y2="146" class="uplink"/>
+    </g>
+
+    <g id="spines">
+      <rect x="95" y="58" width="110" height="34" rx="5" class="box"/>
+      <text x="150" y="81" text-anchor="middle" class="mono ink" font-size="18">spine1</text>
+      <rect x="275" y="58" width="110" height="34" rx="5" class="box"/>
+      <text x="330" y="81" text-anchor="middle" class="mono ink" font-size="18">spine2</text>
+    </g>
+
+    <!-- each node has one private uplink to each ToR of its rack -->
+    <g id="dual-homing">
+      <line x1="44" y1="232" x2="44" y2="176" class="cut"/>
+      <line x1="44" y1="232" x2="96" y2="176" class="prv"/>
+      <line x1="96" y1="232" x2="44" y2="176" class="cut"/>
+      <line x1="96" y1="232" x2="96" y2="176" class="prv"/>
+      <line x1="156" y1="232" x2="156" y2="176" class="prv"/>
+      <line x1="156" y1="232" x2="208" y2="176" class="prv"/>
+      <line x1="208" y1="232" x2="156" y2="176" class="prv"/>
+      <line x1="208" y1="232" x2="208" y2="176" class="prv"/>
+      <line x1="268" y1="232" x2="268" y2="176" class="prv"/>
+      <line x1="268" y1="232" x2="320" y2="176" class="prv"/>
+      <line x1="320" y1="232" x2="268" y2="176" class="prv"/>
+      <line x1="320" y1="232" x2="320" y2="176" class="prv"/>
+      <line x1="406" y1="232" x2="380" y2="176" class="prv"/>
+      <line x1="406" y1="232" x2="432" y2="176" class="prv"/>
+    </g>
+
+    <g id="tors">
+      <rect x="20" y="146" width="48" height="30" rx="5" fill="#2e1c1e" stroke="#f2867a" stroke-width="1.5" stroke-dasharray="5 4"/>
+      <text x="44" y="167" text-anchor="middle" class="mono danger" font-size="18">1a</text>
+      <rect x="72" y="146" width="48" height="30" rx="5" class="box"/>
+      <text x="96" y="167" text-anchor="middle" class="mono ink" font-size="18">1b</text>
+      <rect x="132" y="146" width="48" height="30" rx="5" class="box"/>
+      <text x="156" y="167" text-anchor="middle" class="mono ink" font-size="18">2a</text>
+      <rect x="184" y="146" width="48" height="30" rx="5" class="box"/>
+      <text x="208" y="167" text-anchor="middle" class="mono ink" font-size="18">2b</text>
+      <rect x="244" y="146" width="48" height="30" rx="5" class="box"/>
+      <text x="268" y="167" text-anchor="middle" class="mono ink" font-size="18">3a</text>
+      <rect x="296" y="146" width="48" height="30" rx="5" class="box"/>
+      <text x="320" y="167" text-anchor="middle" class="mono ink" font-size="18">3b</text>
+      <rect x="356" y="146" width="48" height="30" rx="5" class="box"/>
+      <text x="380" y="167" text-anchor="middle" class="mono ink" font-size="18">b1</text>
+      <rect x="408" y="146" width="48" height="30" rx="5" class="box"/>
+      <text x="432" y="167" text-anchor="middle" class="mono ink" font-size="18">b2</text>
+    </g>
+
+    <g id="nodes">
+      <rect x="31" y="232" width="26" height="26" rx="3" class="box"/>
+      <rect x="83" y="232" width="26" height="26" rx="3" class="box"/>
+      <rect x="143" y="232" width="26" height="26" rx="3" class="box"/>
+      <rect x="195" y="232" width="26" height="26" rx="3" class="box"/>
+      <rect x="255" y="232" width="26" height="26" rx="3" class="box"/>
+      <rect x="307" y="232" width="26" height="26" rx="3" class="box"/>
+      <rect x="393" y="232" width="26" height="26" rx="3" class="box"/>
+      <text x="70" y="282" text-anchor="middle" class="mono muted" font-size="16">rack1</text>
+      <text x="182" y="282" text-anchor="middle" class="mono muted" font-size="16">rack2</text>
+      <text x="294" y="282" text-anchor="middle" class="mono muted" font-size="16">rack3</text>
+      <text x="406" y="282" text-anchor="middle" class="mono muted" font-size="16">c0 mgmt</text>
+    </g>
+
+    <text x="20" y="312" class="ink" font-size="18">Every node → both ToRs · L3 ECMP, no MLAG</text>
+    <text x="20" y="334" class="danger" font-size="18">× 1a powered off: rack1 keeps running on 1b</text>
+  </g>
+</svg>

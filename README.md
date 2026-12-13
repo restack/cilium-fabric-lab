@@ -1,30 +1,78 @@
-# Cilium Fabric Lab
+<p align="center">
+  <img src="./assets/readme/hero.svg" width="100%" alt="Cilium Fabric Lab: the frontend fabric of a GPU data center, built, broken and measured on one host. Two spines and four racks with a ToR pair each; every Kubernetes node has an uplink to both ToRs of its rack, so powering off one ToR leaves the rack running on the other. 108 of 108 checks passed on a lab built from scratch.">
+</p>
 
-BGP-routed, multi-cluster Kubernetes on an emulated bare-metal IDC:
-an FRR EVPN/VXLAN leaf-spine fabric with a ToR pair per rack, two K3s workload
-clusters whose nodes are dual-homed to both ToRs with plain L3 ECMP (no MLAG,
-no LACP), Cilium 1.20 (native routing, netkit, BGP v2, ClusterMesh),
-Envoy Gateway for Gateway API, and a separate management cluster whose Argo CD
-takes over everything after day 0.
+<p align="center">
+  <a href="docs/01-architecture.md">Architecture</a> ·
+  <a href="docs/05-verification.md">Verification</a> ·
+  <a href="docs/03-design-decisions.md">Decisions</a> ·
+  <a href="docs/04-runbook.md">Runbook</a> ·
+  <a href="docs/06-multi-cluster-guidelines.md">Multi-cluster guidelines</a> ·
+  <a href="LICENSE">MIT</a>
+</p>
 
-Goals and constraints: [docs/00-design-goals.md](docs/00-design-goals.md).
-Diagrams: [docs/01-architecture.md](docs/01-architecture.md) (interactive: `docs/architecture.html`).
-Repository layout follows [ziwon/homelab](https://github.com/ziwon/homelab):
-Helmfile bootstrap, then Argo CD app-of-apps over `platform/stacks/*/overlays/*`.
+Cilium Fabric Lab builds the frontend network of a bare-metal GPU data center
+on one host: an FRR EVPN/VXLAN leaf-spine with a ToR pair per rack,
+Kubernetes nodes dual-homed to both ToRs with plain L3 ECMP, Cilium 1.20
+announcing node IPs, PodCIDRs and LB IPs over BGP, a ClusterMesh between the
+workload clusters, and a management cluster whose Argo CD owns everything
+after day 0. One plan renders every switch, node and Helm config, and
+`just verify` proves the result by breaking it.
 
+## Proof
+
+The last full run started from a lab built from scratch with `just up`
+(2026-12-12):
+
+```text
+$ just verify
+...
+108 passed, 0 failed
 ```
-                    spine1      spine2               AS 65000, EVPN route relay
-                      │  ╲      ╱  │
-  leaf1a leaf1b   leaf2a leaf2b   leaf3a leaf3b   border1 border2
-  └─ rack1 ─┘     └─ rack2 ─┘     └─ rack3 ─┘     └─ border ─┘    ToR pair per rack
-   c1-cp c1-w1    c1-w2 c2-w2     c2-cp c2-w1     client ops c0-cp
-   └── c1 (AS 64601) ──┘ └── c2 (AS 64602) ──┘    (internet) c0 = management
 
- node: node0       node IP /32, announced by Cilium to both ToRs   every node
-       prv0, prv1  VRF private on ToR a / b (PodCIDR, node IP)    every node
-       pub0, pub1  VRF public  on ToR a / b (LB IPs only)         edge nodes only
-       data routes ECMP over both ToRs; a ToR or a cable can fail
-```
+What the runs showed:
+
+- **A ToR powers off.** Every port of `leaf1a` goes down, taking one uplink
+  from the c1 API server and from an edge node. 0-1 of ~145 new connections
+  to the public Gateway failed, none of 144 to the API server's node IP, and
+  every node of the rack kept its session to the other ToR.
+- **One cable is pulled.** 12-13% of new connections failed for 21-23 s,
+  bounded by the BGP hold time plus graceful restart, against 18-31% before
+  the nodes were dual-homed.
+- **Isolation.** The external client has no route to pod IPs, node IPs,
+  internal LB IPs or the management cluster, and VRF public carries no
+  private prefix.
+- **ClusterMesh.** A global service spreads over both workload clusters,
+  fails over 30/30 when the local backends go unready, and keeps working with
+  the management cluster paused and one ClusterMesh API down. Only annotated
+  namespaces are shared.
+- **GitOps.** 33 Argo CD applications are Synced and Healthy, Cilium included
+  on every cluster.
+
+## How it fits together
+
+<p align="center">
+  <img src="./assets/readme/phases.svg" width="100%" alt="lab/plan.yaml renders phase 0, the containerlab fabric with FRR ToR pairs and dual-homed K3s nodes, and phases 1 and 2, Helmfile on day 0 and Argo CD after that. just verify runs 108 checks and breaks the fabric on purpose: it pulls a cable and powers off a ToR, then measures what users lose.">
+</p>
+
+`lab/plan.yaml` holds addresses, ASNs, racks, versions and toggles.
+`just lab gen` renders the containerlab topology, every FRR and K3s config,
+the Helmfile environments, the per-cluster Cilium and BGP values and the
+Argo CD cluster list from it. Helmfile installs Cilium, the fabric BGP
+resources and Argo CD on day 0; from then on Argo CD on the management cluster
+owns all of it, Cilium included.
+
+Each Kubernetes node:
+
+| Interface | Where | Carries |
+|-----------|-------|---------|
+| `node0` | Dummy interface | The node IP, a `/32` that Cilium announces to both ToRs |
+| `prv0`, `prv1` | VRF private on ToR a / b | PodCIDR and internal LB IPs; every node |
+| `pub0`, `pub1` | VRF public on ToR a / b | Public LB IPs; edge nodes only |
+
+Data routes are ECMP over both ToRs, so losing a ToR or a cable only removes
+a next hop. [docs/01-architecture.md](docs/01-architecture.md) has the full
+topology and the traffic paths.
 
 ## Scope
 
@@ -73,14 +121,16 @@ combine.
 
 ## Quick start
 
-Requirements: Docker, containerlab >= 0.78, just, helm 3, helmfile 1.x,
-kubectl, cilium-cli, python3 with PyYAML + Jinja2. Linux kernel >= 6.8 (netkit).
+You need Docker, containerlab >= 0.78, just, helm 3, helmfile 1.x, kubectl,
+cilium-cli and python3 with PyYAML and Jinja2, on Linux >= 6.8 (netkit).
 
 ```bash
 just up        # fabric -> K3s -> Cilium/BGP -> Argo CD -> platform (~10 min)
-just verify    # end-to-end checks incl. a failover measurement
-just down
+just verify    # every check, including the cable and ToR failovers (--quick skips them)
+just down      # remove every container of the lab
 ```
+
+Then look around:
 
 ```bash
 export KUBECONFIG=$PWD/.kube/config      # contexts: fabric-c0, fabric-c1, fabric-c2
@@ -90,36 +140,38 @@ just bootstrap bgp c1
 just platform apps
 ```
 
-## Layout
-
-```
-lab/                    Phase 0 - emulated IDC (containerlab)
-  plan.yaml             single source of truth: IPs, ASNs, racks, versions
-  gen.py, templates/    renders everything marked "Generated by lab/gen.py"
-  configs/              FRR + K3s configs (generated)
-bootstrap/              Phase 1 - Helmfile per cluster (helmfile -e c1|c2)
-  releases/cilium       Cilium values shared with Argo CD
-  releases/cilium-fabric BGP peers/advertisements + LB IP pools (bedag/raw)
-  releases/argocd       Argo CD on the management cluster (c0)
-platform/               Phase 2 - Argo CD on c0 manages every cluster
-  gitops/               one ApplicationSet per cluster, @@token@@ globals
-  stacks/00-core        Cilium (adopted), Envoy Gateway, Gateways
-  stacks/02-o11y        VictoriaMetrics, Grafana, vmagent, Hubble UI route
-  stacks/03-security    Tetragon (disabled overlay - opt-in)
-  stacks/05-workloads   demo: echo (ETP=Local), podinfo (global service)
-tests/verify.sh         end-to-end verification
-docs/                   goals, architecture, IP plan, decisions, runbook, results
-```
-
 ## Docs
 
-1. [Design goals and constraints](docs/00-design-goals.md)
-2. [Architecture](docs/01-architecture.md)
-3. [IP and ASN plan](docs/02-ip-plan.md)
-4. [Design decisions and trade-offs](docs/03-design-decisions.md)
-5. [Runbook](docs/04-runbook.md)
-6. [Verification results](docs/05-verification.md)
-7. [Multi-cluster guidelines: sizing, mesh sharing, team model](docs/06-multi-cluster-guidelines.md)
+| Document | What it holds |
+|----------|---------------|
+| [Design goals](docs/00-design-goals.md) | Target environment, requirements and the pitfalls the design must handle |
+| [Architecture](docs/01-architecture.md) | Clusters and failure domains, fabric, nodes, traffic paths; interactive in `docs/architecture.html` |
+| [IP and ASN plan](docs/02-ip-plan.md) | Address families, racks and ToRs, every node's addresses |
+| [Design decisions](docs/03-design-decisions.md) | 28 decisions with their trade-offs, measured where it matters |
+| [Runbook](docs/04-runbook.md) | Bring-up, day-2 Cilium and BGP changes, adding nodes, taking a ToR out of service |
+| [Verification](docs/05-verification.md) | Every check, the failover measurements and the findings made while building |
+| [Multi-cluster guidelines](docs/06-multi-cluster-guidelines.md) | Sizing, mesh sharing, training clusters and the compute fabric, team model |
+
+## Repository
+
+| Path | Contents |
+|------|----------|
+| `lab/` | Phase 0: `plan.yaml`, `gen.py` and its templates, the generated FRR and K3s configs and the containerlab topology |
+| `bootstrap/` | Phase 1: Helmfile per cluster for Cilium, the fabric BGP and LB IPAM resources, and Argo CD on the management cluster |
+| `platform/` | Phase 2: one ApplicationSet per cluster and the stacks it deploys (`00-core`, `02-o11y`, `03-security`, `05-workloads`) |
+| `tests/verify.sh` | End-to-end checks, including the cable and ToR failovers |
+| `docs/` | Goals, architecture, IP plan, decisions, runbook, verification and guidelines |
+
+The layout follows [ziwon/homelab](https://github.com/ziwon/homelab):
+Helmfile bootstrap, then an Argo CD app-of-apps over
+`platform/stacks/*/overlays/*`.
+
+## Safety
+
+The lab creates only containers and the `fabric-mgmt` Docker network
+(192.168.200.0/24). It never touches the host's own Kubernetes or Cilium, and
+`just down` removes every container of the lab, including those of routers
+renamed in the plan since the last deploy.
 
 ## Versions
 
@@ -132,3 +184,7 @@ docs/                   goals, architecture, IP plan, decisions, runbook, result
 | Argo CD | chart 10.20.9 (v3.6.6) |
 | Tetragon (opt-in) | 1.8.0 |
 | containerlab | 0.78.0 |
+
+## License
+
+MIT (`LICENSE`).
