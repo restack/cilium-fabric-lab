@@ -25,6 +25,14 @@ Routing entry for 198.19.1.10/32
 
 Match the addresses to the [VTEP table](/reference/ip-plan/#racks-and-tors). The first pair belongs to rack 1 and reaches `c1-w1`. The other pair belongs to rack 2 and reaches `c1-w2`.
 
+### Why do four next hops appear for one VIP?
+
+In **Cilium Fabric Lab**, each of the two racks has two ToRs with distinct VTEPs. That gives border1 four ways into `c1` for `198.19.1.10/32`. The global Service can still select a backend in either `c1` or `c2`. The management cluster `c0` stays outside ClusterMesh.
+
+Compare [EVPN Fabric Lab 08](https://evpn.restack.tech/labs/08-kubernetes-cilium/#move-the-backend-and-withdraw-the-vip). There, moving the only ready backend changes which leaf originates `172.30.80.10/32` under `Local`. Under `Cluster`, leaf1 and leaf2 both keep originating it. Each leaf contributes two reflected paths, so four BGP paths give `border1` **two** distinct next hops. [Lab 04](https://evpn.restack.tech/labs/04-symmetric-irb/eve-ng/#check-both-sides-of-the-handoff) traces two reflected paths back to a single VTEP.
+
+The EVPN examples include offline recordings. A live Lab 08 run uses its own kind cluster. You can finish this Gateway exercise with Cilium Fabric Lab alone.
+
 ## 2. Ask the application
 
 ```bash

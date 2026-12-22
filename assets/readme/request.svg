@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-labelledby="title desc">
+  <title id="title">Cilium Fabric Lab</title>
+  <desc id="desc">A request to 198.19.1.10 enters Envoy in c1. The global podinfo Service can select c1 or c2. The recorded response body names c1.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; fill: #f3f6fb; }
+    .mono { font-family: "Liberation Mono", Consolas, monospace; }
+    .lime { fill: #b2e879; }
+    .cyan { fill: #72d7d5; }
+    .muted { fill: #b6c8d9; }
+  </style>
+  <defs>
+    <g id="cluster" stroke="currentColor" fill="none" stroke-width="3.5" stroke-linejoin="round">
+      <path d="M0-48 38-30 47 11 21 44H-21L-47 11-38-30Z" fill="#192634"/>
+      <path d="M-12-41 0-35 12-41" stroke-width="2"/>
+    </g>
+  </defs>
+  <rect width="1200" height="420" rx="16" fill="#0c1119"/>
+  <g transform="translate(51 57)" fill="none" stroke-width="5" stroke-linecap="round">
+    <path d="M0 36h11c13 0 15-26 28-26h10" stroke="#72d7d5"/>
+    <path d="M0 10h11c13 0 15 26 28 26h10" stroke="#b2e879"/>
+  </g>
+  <text x="116" y="104" font-size="62" font-weight="700" letter-spacing="-2"><tspan class="lime">Cilium</tspan> Fabric Lab</text>
+  <g transform="translate(52 0)">
+    <text y="191" font-size="29" font-weight="600" class="cyan">Gateway VIP</text>
+    <text y="244" font-size="42" class="mono">198.19.1.10</text>
+    <path d="M0 278H486" stroke="#314354" stroke-width="2"/>
+    <path d="M0 320l13 13-13 13" stroke="#b2e879" fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="38" y="345" font-size="36" class="mono lime">served by cluster c1</text>
+  </g>
+  <g transform="translate(875 0)" text-anchor="middle">
+    <g fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M0 114V214" stroke="#72d7d5"/>
+      <path d="M0 214H-146Q-181 214-181 249V268l-9-10m9 10 9-10" stroke="#b2e879"/>
+      <path d="M0 214H146Q181 214 181 249V268" stroke="#a0b3c4" stroke-dasharray="8 11"/>
+      <path d="M172 258l9 10 9-10" stroke="#a0b3c4"/>
+      <circle cy="214" r="7" fill="#0c1119" stroke="#72d7d5"/>
+    </g>
+    <g transform="translate(-147 47)">
+      <rect width="294" height="70" rx="10" fill="#14282d" stroke="#72d7d5" stroke-width="2.5"/>
+      <path d="M31 20h15l11 15-11 15H31m37-30L57 35l11 15" stroke="#72d7d5" stroke-width="4" fill="none" stroke-linejoin="round"/>
+      <text x="179" y="45" class="mono" font-size="30">Envoy · c1</text>
+    </g>
+    <rect x="-145" y="142" width="290" height="45" fill="#0c1119"/>
+    <text y="175" font-size="29">Global <tspan class="mono cyan">podinfo</tspan></text>
+    <use href="#cluster" x="-181" y="323" color="#b2e879"/>
+    <use href="#cluster" x="181" y="323" color="#a0b3c4"/>
+    <text x="-181" y="334" font-size="36" class="mono lime">c1</text>
+    <text x="181" y="334" font-size="36" class="mono muted">c2</text>
+    <text x="-77" y="332" font-size="25" font-weight="600" class="lime">Replied</text>
+    <text x="65" y="332" font-size="25" class="muted">Possible</text>
+  </g>
+</svg>

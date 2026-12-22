@@ -96,7 +96,7 @@ The switches advertise no routes back to the nodes.
 
 ## Nodes
 
-The [README diagram](../assets/readme/hero.svg) follows `c1-cp` in rack 1.
+The [dual-homing diagram](../assets/readme/hero.svg) follows `c1-cp` in rack 1.
 Its two private sessions use `10.81.1.11` as their source. The node advertises
 `10.80.1.11/32` to both switches. An edge node such as `c1-w1` adds two
 public sessions.
