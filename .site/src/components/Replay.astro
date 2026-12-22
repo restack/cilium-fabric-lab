@@ -1,0 +1,391 @@
+---
+import { repo, withBase } from '../../scripts/site.mjs';
+import { idle, labels, replays, select, view } from './replay.mjs';
+import { commit, records, sources } from './replay-record.server.mjs';
+
+const shown = view(select('request'));
+const content = (id: string, trial?: string) => {
+  const record = records[id as keyof typeof records] as any;
+  return trial ? record.trials[trial] : record;
+};
+const state = (id: string) => shown.marks[id] ?? '';
+const note = (id: string) => shown.notes[id] ?? '';
+const escape = (text: string) => text.replace(/[&<>"]/g, (c) => '&#' + c.charCodeAt(0) + ';');
+const rich = (text: string) => escape(text).replace(/`([^`]+)`/g, '<code>$1</code>');
+const github = ([src, hash]: string[]) => repo + '/blob/' + commit + '/' + sources[src as keyof typeof sources] + hash;
+const lessons = [['Trace a Gateway request', '/labs/gateway/'], ['Inspect ClusterMesh sharing', '/labs/mesh/'],
+  ['One cable or an entire switch?', '/labs/link-loss/'], ['Freeze a workload cluster', '/labs/cluster-outage/']];
+const columns = labels.tors.length;
+const x = (i: number) => ((i + .5) / columns) * 100;
+---
+<div class="replay" data-replay data-show="request" data-idle-path={idle.path}>
+  <div class="controls">
+    <div class="actions" role="group" aria-label="Replays">
+      {replays.map((r) => (
+        <button type="button" data-action={r.id} aria-pressed="false">{r.action}<small>{r.hint}</small></button>
+      ))}
+    </div>
+    <div class="bar">
+      <p>Recorded lab results. No live traffic.</p>
+      <button type="button" class="reset" data-reset disabled>Reset</button>
+    </div>
+    <noscript>
+      <p>Turn on JavaScript to switch replays. Each lesson holds the full record.</p>
+      <ul>{lessons.map(([label, href]) => <li><a href={withBase(href)}>{label}</a></li>)}</ul>
+    </noscript>
+  </div>
+
+  <p class="sr-only" role="status" data-status></p>
+
+  <div class="result">
+    <div class="idle" data-idle>
+      <p class="headline">No request yet</p>
+      <p class="text">Send Request replays one recorded request from the client to the cluster that answered. The other buttons replay recorded faults.</p>
+    </div>
+    {replays.map((r) => (
+      <div data-for={r.id} hidden={r.id !== 'request'}>
+        {r.trials && (
+          <div class="trials" role="group" aria-label="Fault">
+            {r.trials.map((t, i) => <button type="button" data-trial={t.id} aria-pressed={String(i === 0)}>{t.name}</button>)}
+          </div>
+        )}
+        {(r.trials ?? [r]).map((t, i) => {
+          const { text, caption, facts } = content(r.id, r.trials && t.id);
+          return (
+            <div data-trial-for={r.trials ? t.id : undefined} hidden={i > 0}>
+              <p class="headline" set:html={rich(t.headline)} />
+              <p class="text">{text}</p>
+              {caption && <p class="caption">{caption}</p>}
+              <dl class="facts">
+                {facts.map((f: any) => <div><dt>{f.term}</dt><dd set:html={rich(f.detail)} /></div>)}
+              </dl>
+            </div>
+          );
+        })}
+        <p class="recorded"><span set:html={rich(content(r.id).recorded)} /> · <a href={'#evidence-' + r.id}>See the evidence</a></p>
+      </div>
+    ))}
+  </div>
+
+  <figure class="map" aria-labelledby="replay-path">
+    <div class="topology" style={`--columns:${columns}`} aria-hidden="true">
+      <div class="row">
+        <div class="node" data-node="client" data-state={state('client')} style="--row:0">
+          <b>client</b><small class="wide">{labels.client}</small>
+        </div>
+        <i class="hop" data-link="client-vip" data-state={state('client-vip')} style="--row:0"></i>
+        <div class="node mid" data-node="vip" data-state={state('vip')} style="--row:0">
+          <b>198.19.1.10/32</b><small>VRF public</small>
+        </div>
+      </div>
+      <div class="wires tall">
+        <svg viewBox="0 0 100 10" preserveAspectRatio="none">
+          {labels.tors.map((t, i) => (
+            <path data-link={'vip-' + t.id} data-state={state('vip-' + t.id)} style="--row:1" vector-effect="non-scaling-stroke"
+              d={`M50 0C50 3.5 ${x(i)} 2.5 ${x(i)} 6V10`} />
+          ))}
+        </svg>
+        <span style="left:25%">rack 1</span><span style="left:75%">rack 2</span>
+      </div>
+      <div class="row">
+        {labels.tors.map((t) => (
+          <div class="node tor" data-node={t.id} data-state={state(t.id)} style="--row:1">
+            <b>{t.id}</b><small class="wide">{t.vtep}</small><em class="note">{note(t.id)}</em>
+          </div>
+        ))}
+      </div>
+      <div class="wires">
+        <svg viewBox="0 0 100 10" preserveAspectRatio="none">
+          {labels.tors.map((t, i) => {
+            const id = t.id + '-w' + t.rack;
+            const to = t.rack === 1 ? 25 : 75;
+            return <path data-link={id} data-state={state(id)} style="--row:2" vector-effect="non-scaling-stroke"
+              d={`M${x(i)} 0C${x(i)} 5 ${to} 5 ${to} 10`} />;
+          })}
+        </svg>
+      </div>
+      <div class="row">
+        {['w1', 'w2'].map((w) => (
+          <div class="node span" data-node={w} data-state={state(w)} style="--row:2">
+            <b>Envoy</b><small>on c1-{w}</small>
+          </div>
+        ))}
+      </div>
+      <div class="wires">
+        <svg viewBox="0 0 100 10" preserveAspectRatio="none">
+          <path data-link="w1-svc" data-state={state('w1-svc')} style="--row:3" vector-effect="non-scaling-stroke" d="M25 0C25 5 50 5 50 10" />
+          <path data-link="w2-svc" data-state={state('w2-svc')} style="--row:3" vector-effect="non-scaling-stroke" d="M75 0C75 5 50 5 50 10" />
+        </svg>
+      </div>
+      <div class="row">
+        <div class="node" data-node="caller" data-state={state('caller')} style="--row:3">
+          <b>caller</b><small>c1 pod</small><em class="note">{note('caller')}</em>
+        </div>
+        <i class="hop" data-link="caller-svc" data-state={state('caller-svc')} style="--row:3"></i>
+        <div class="node mid" data-node="svc" data-state={state('svc')} style="--row:3">
+          <b>demo/podinfo</b><small>global Service</small>
+        </div>
+        <div class="node hub">
+          <b>c0</b><small>outside mesh</small>
+        </div>
+      </div>
+      <div class="wires">
+        <svg viewBox="0 0 100 10" preserveAspectRatio="none">
+          <path data-link="svc-c1" data-state={state('svc-c1')} style="--row:4" vector-effect="non-scaling-stroke" d="M50 0C50 5 25 5 25 10" />
+          <path data-link="svc-c2" data-state={state('svc-c2')} style="--row:4" vector-effect="non-scaling-stroke" d="M50 0C50 5 75 5 75 10" />
+        </svg>
+      </div>
+      <div class="row">
+        {['c1', 'c2'].map((c) => (
+          <div class="node span" data-node={c} data-state={state(c)} style="--row:4">
+            <b>{c}</b><small>podinfo backends</small><em class="note">{note(c)}</em>
+          </div>
+        ))}
+      </div>
+    </div>
+    <figcaption id="replay-path" data-path>{shown.path}</figcaption>
+    <ul class="legend">
+      <li data-key="observed">Recorded path</li>
+      <li data-key="possible">Possible path</li>
+      <li data-key="down">Injected fault</li>
+      <li data-key="off">Outside this path</li>
+    </ul>
+  </figure>
+
+  <div class="evidence">
+    {replays.map((r) => {
+      const { links, source, excerpt, evidence } = content(r.id);
+      return (
+        <section data-for={r.id} hidden={r.id !== 'request'} aria-labelledby={'evidence-' + r.id}>
+          <div class="head">
+            <h2 id={'evidence-' + r.id}>Recorded evidence</h2>
+            <ul>
+              {links.map(([label, href]: string[]) => <li><a href={withBase(href)}>{label}</a></li>)}
+              <li><a href={github(source)}>Source at <code>{commit.slice(0, 7)}</code></a></li>
+            </ul>
+          </div>
+          <dl>
+            {excerpt && <div><dt>{excerpt.term}</dt><dd><pre>{excerpt.lines.join('\n')}</pre></dd></div>}
+            {evidence.map((f: any) => <div><dt>{f.term}</dt><dd set:html={rich(f.detail)} /></div>)}
+          </dl>
+        </section>
+      );
+    })}
+  </div>
+</div>
+<script is:inline>
+  // Open idle when scripts run, before the first paint. Without scripts the default replay stays visible.
+  (function (root) {
+    root.removeAttribute('data-show');
+    root.setAttribute('data-js', '');
+    root.querySelector('[data-path]').textContent = root.getAttribute('data-idle-path');
+  })(document.querySelector('[data-replay]'));
+</script>
+<script>
+  import { initial, pick, select, view } from './replay.mjs';
+
+  const root = document.querySelector<HTMLElement>('[data-replay]')!;
+  const status = root.querySelector<HTMLElement>('[data-status]')!;
+  const reset = root.querySelector<HTMLButtonElement>('[data-reset]')!;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  let state: { replay: string | null, trial: string | null } = initial;
+
+  function render(next: typeof state, announce = true) {
+    state = next;
+    const shown = view(state);
+    if (state.replay) root.dataset.show = state.replay;
+    else delete root.dataset.show;
+    root.querySelectorAll<HTMLElement>('[data-action]').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.action === state.replay));
+    });
+    root.querySelectorAll<HTMLElement>('[data-trial]').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.trial === state.trial));
+    });
+    root.querySelectorAll<HTMLElement>('[data-for]').forEach((el) => { el.hidden = el.dataset.for !== state.replay; });
+    root.querySelectorAll<HTMLElement>('[data-trial-for]').forEach((el) => { el.hidden = el.dataset.trialFor !== state.trial; });
+    root.querySelector<HTMLElement>('[data-idle]')!.hidden = Boolean(state.replay);
+    root.querySelectorAll<HTMLElement | SVGElement>('[data-node], [data-link]').forEach((el) => {
+      const id = el.dataset.node ?? el.dataset.link!;
+      el.dataset.state = shown.marks[id] ?? '';
+      const note = el.querySelector('.note');
+      if (note) note.textContent = shown.notes[id] ?? '';
+    });
+    root.querySelector('[data-path]')!.textContent = shown.path;
+    reset.disabled = !state.replay;
+    if (announce) status.textContent = shown.status || 'Replay cleared.';
+  }
+
+  function reveal() {
+    const headline = root.querySelector<HTMLElement>('[data-for]:not([hidden]) :not([hidden]) > .headline');
+    if (headline && headline.getBoundingClientRect().bottom > innerHeight) {
+      headline.scrollIntoView({ block: 'center', behavior: reduced.matches ? 'auto' : 'smooth' });
+    }
+  }
+
+  root.querySelectorAll<HTMLElement>('[data-action]').forEach((button) => button.addEventListener('click', () => {
+    // Pressing the current replay again plays it from the start.
+    if (button.dataset.action === state.replay && !reduced.matches) {
+      delete root.dataset.show;
+      void root.offsetWidth;
+    }
+    render(select(button.dataset.action!));
+    reveal();
+  }));
+  root.querySelectorAll<HTMLElement>('[data-trial]').forEach((button) => button.addEventListener('click', () => {
+    render(pick(state, button.dataset.trial!));
+  }));
+  reset.addEventListener('click', () => {
+    render(initial);
+    root.querySelector<HTMLElement>('[data-action="request"]')!.focus();
+  });
+  render(initial, false);
+</script>
+<style>
+  .replay { display: grid; gap: 1.5rem; margin-top: 1.75rem; }
+  .replay [hidden] { display: none !important; }
+
+  .actions { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+  button { cursor: pointer; font-family: var(--sl-font); }
+  .actions button {
+    display: flex; flex-direction: column; justify-content: center; gap: .15rem; min-height: 3.5rem;
+    padding: .6rem .8rem; border: 1px solid var(--cfl-line); border-radius: 6px; background: var(--cfl-surface);
+    color: var(--sl-color-white); font-size: .95rem; font-weight: 600; line-height: 1.25; text-align: start;
+  }
+  .actions small { color: var(--sl-color-gray-3); font-size: .8rem; font-weight: 400; }
+  .actions button:hover { border-color: var(--sl-color-gray-4); background: var(--cfl-hover); }
+  .actions button:active, .trials button:active, .reset:active { transform: translateY(1px); }
+  .actions button[aria-pressed="true"] {
+    border-color: var(--cfl-lime-line); background: var(--cfl-lime-dim); color: var(--sl-color-text-accent);
+    box-shadow: inset 3px 0 0 var(--sl-color-text-accent);
+  }
+  .actions button[aria-pressed="true"] small { color: var(--sl-color-gray-2); }
+  .replay[data-js]:not([data-show]) [data-action="request"] { border-color: var(--cfl-lime); background: var(--cfl-lime); color: var(--cfl-lime-ink); }
+  .replay[data-js]:not([data-show]) [data-action="request"] small { color: var(--cfl-lime-ink); }
+  .bar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-top: .75rem; }
+  .bar p { color: var(--sl-color-gray-3); font-size: .85rem; }
+  .reset {
+    flex: none; height: 2.25rem; padding: 0 .9rem; border: 1px solid var(--cfl-line); border-radius: 6px;
+    background: transparent; color: var(--sl-color-gray-2); font-size: .85rem; font-weight: 500;
+  }
+  .reset:hover:not(:disabled) { background: var(--cfl-hover); color: var(--sl-color-white); }
+  .reset:disabled { cursor: default; opacity: .5; }
+  .replay:not([data-js]) :is(.actions, .bar) { display: none; }
+  noscript p { color: var(--sl-color-gray-2); font-size: .92rem; }
+  noscript ul { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; margin-top: .5rem; padding: 0; list-style: none; font-size: .92rem; }
+  a { color: var(--sl-color-text-accent); }
+
+  .replay[data-js]:not([data-show]) [data-for], .idle { display: none; }
+  .replay[data-js]:not([data-show]) .idle { display: block; }
+  .headline { color: var(--sl-color-white); font-size: clamp(1.3rem, 2.3vw, 1.55rem); font-weight: 600; letter-spacing: -.015em; line-height: 1.25; }
+  .idle .headline { color: var(--sl-color-gray-3); }
+  .headline :global(code) { color: var(--sl-color-text-accent); font: 500 .92em var(--sl-font-mono); }
+  .text { margin-top: .55rem; color: var(--sl-color-gray-2); font-size: .95rem; line-height: 1.55; }
+  .caption { margin-top: .9rem; color: var(--sl-color-gray-3); font-size: .85rem; }
+  .facts { margin-top: .9rem; border-top: 1px solid var(--sl-color-hairline); }
+  .caption + .facts { margin-top: .35rem; }
+  .facts div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); align-items: baseline; gap: 1rem; padding: .45rem 0; border-bottom: 1px solid var(--sl-color-hairline); }
+  .facts dt { color: var(--sl-color-gray-3); font-size: .88rem; }
+  .facts dd { color: var(--sl-color-white); font: 500 .85rem/1.45 var(--sl-font-mono); text-align: end; }
+  .facts :global(code) { font: inherit; }
+  .recorded { margin-top: .75rem; color: var(--sl-color-gray-3); font-size: .85rem; }
+  .recorded :global(code) { font: .95em var(--sl-font-mono); overflow-wrap: anywhere; }
+  .trials { display: inline-flex; gap: 2px; margin-bottom: .9rem; padding: 2px; border: 1px solid var(--cfl-line); border-radius: 7px; }
+  .trials button { min-height: 2.25rem; padding: 0 .85rem; border: 0; border-radius: 5px; background: transparent; color: var(--sl-color-gray-2); font-size: .88rem; font-weight: 500; }
+  .trials button:hover { color: var(--sl-color-white); }
+  .trials button[aria-pressed="true"] { background: var(--cfl-raised); color: var(--sl-color-white); box-shadow: inset 0 -2px 0 var(--sl-color-text-accent); }
+
+  .map { container-type: inline-size; }
+  .topology { --gap: .25rem; display: grid; }
+  .row { position: relative; display: grid; grid-template-columns: repeat(var(--columns), 1fr); }
+  .node {
+    display: flex; flex-direction: column; justify-content: center; align-items: center; min-width: 0;
+    margin-inline: var(--gap); padding: .4rem .25rem; border: 1px solid var(--cfl-line); border-radius: 6px;
+    background: var(--cfl-surface); color: var(--sl-color-white); text-align: center;
+  }
+  .mid { grid-column: 2 / span 2; }
+  .span { grid-column: span 2; }
+  .hub { grid-column: 4; border-color: var(--sl-color-hairline); background: transparent; color: var(--sl-color-gray-3); }
+  .node b { font: 500 .8rem/1.3 var(--sl-font-mono); overflow-wrap: anywhere; }
+  .node small { color: var(--sl-color-gray-3); font-size: .75rem; line-height: 1.3; }
+  .note { min-height: 1.3em; font-size: .75rem; font-style: normal; font-weight: 600; line-height: 1.3; }
+  .tor .note { min-height: 2.6em; }
+  .wide { display: none; }
+  .hop { position: absolute; top: 50%; left: calc(25% - var(--gap)); width: calc(2 * var(--gap)); border-top: 1.5px solid var(--cfl-line); }
+  .wires { position: relative; height: 1.75rem; }
+  .wires.tall { height: 2.75rem; }
+  .wires svg { display: block; width: 100%; height: 100%; overflow: visible; }
+  .wires path { fill: none; stroke: var(--cfl-line); stroke-width: 1.5; }
+  .wires span { position: absolute; bottom: 0; transform: translateX(-50%); color: var(--sl-color-gray-3); font-size: .75rem; line-height: 1.2; white-space: nowrap; }
+  @container (min-width: 34rem) {
+    .topology { --gap: .45rem; }
+    .node { padding-inline: .4rem; }
+    .node b { font-size: .875rem; }
+    .node small, .note, .wires span { font-size: .8rem; }
+    .wide { display: block; }
+    .tor .note { min-height: 1.3em; }
+  }
+
+  .replay[data-js] :is(.node, .hop) { transition: border-color .35s, background-color .35s, opacity .35s; transition-delay: calc(var(--row) * 110ms); }
+  .replay[data-js] .wires path { transition: stroke .35s, opacity .35s; transition-delay: calc(var(--row) * 110ms); }
+  .replay:not([data-show]) .note { visibility: hidden; }
+  .replay[data-show] .node[data-state="observed"] { border-color: var(--sl-color-text-accent); background: var(--cfl-lime-dim); }
+  .replay[data-show] .node[data-state="possible"] { border-style: dashed; border-color: var(--sl-color-blue); }
+  .replay[data-show] .node[data-state="down"] { border-color: var(--sl-color-red); background: var(--sl-color-red-low); }
+  .replay[data-show] [data-state="off"] { opacity: .3; }
+  .replay[data-show] [data-state="observed"] .note { color: var(--sl-color-text-accent); }
+  .replay[data-show] [data-state="possible"] .note { color: var(--sl-color-blue); }
+  .replay[data-show] [data-state="down"] .note { color: var(--sl-color-red); }
+  .replay[data-show] path[data-state="observed"] { stroke: var(--sl-color-text-accent); stroke-width: 2.25; }
+  .replay[data-show] path[data-state="possible"] { stroke: var(--sl-color-blue); stroke-dasharray: 4 4; }
+  .replay[data-show] path[data-state="down"] { stroke: var(--sl-color-red); stroke-width: 2.25; stroke-dasharray: 2 4; }
+  .replay[data-show] .hop[data-state="observed"] { border-top: 2px solid var(--sl-color-text-accent); }
+  .replay[data-show] .hop[data-state="possible"] { border-top: 1.5px dashed var(--sl-color-blue); }
+
+  figcaption { margin-top: .85rem; color: var(--sl-color-gray-2); font-size: .88rem; line-height: 1.5; }
+  .legend { display: flex; flex-wrap: wrap; gap: .3rem 1.1rem; margin-top: .5rem; padding: 0; list-style: none; color: var(--sl-color-gray-3); font-size: .8rem; }
+  .legend li::before { content: ''; display: inline-block; width: 1.3rem; margin-inline-end: .45rem; vertical-align: middle; border-top: 2px solid var(--sl-color-text-accent); }
+  .legend [data-key="possible"]::before { border-top: 2px dashed var(--sl-color-blue); }
+  .legend [data-key="down"]::before { border-top: 2px dotted var(--sl-color-red); }
+  .legend [data-key="off"]::before { border-top-color: var(--sl-color-gray-4); opacity: .6; }
+
+  .evidence section { padding-top: 1.25rem; border-top: 1px solid var(--sl-color-hairline); }
+  .evidence h2 { color: var(--sl-color-white); font-size: 1.1rem; font-weight: 600; }
+  .head ul { display: flex; flex-wrap: wrap; gap: .35rem 1.25rem; margin-top: .6rem; padding: 0; list-style: none; font-size: .9rem; }
+  .head :global(code) { font: .92em var(--sl-font-mono); }
+  .evidence dl { margin-top: 1rem; }
+  .evidence dl div { display: grid; gap: .15rem; padding: .6rem 0; border-bottom: 1px solid var(--sl-color-hairline); }
+  .evidence dl div:first-child { border-top: 1px solid var(--sl-color-hairline); }
+  .evidence dt { color: var(--sl-color-gray-3); font-size: .85rem; }
+  .evidence dd { min-width: 0; color: var(--sl-color-gray-2); font-size: .92rem; line-height: 1.55; }
+  .evidence dd :global(code) {
+    padding: .05em .3em; border: 1px solid var(--cfl-line); border-radius: 4px; background: var(--sl-color-bg-inline-code);
+    color: var(--sl-color-gray-1); font: .86em var(--sl-font-mono); overflow-wrap: anywhere;
+  }
+  pre {
+    padding: .6rem .75rem; border: 1px solid var(--cfl-line); border-radius: 6px; background: var(--sl-color-bg-inline-code);
+    color: var(--sl-color-gray-1); font: .8rem/1.55 var(--sl-font-mono); white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+
+  @media (min-width: 52rem) {
+    .replay {
+      grid-template-columns: minmax(18rem, 21rem) minmax(0, 1fr); grid-template-rows: auto 1fr auto;
+      grid-template-areas: "controls map" "result map" "evidence evidence";
+      align-items: start; column-gap: clamp(2rem, 4vw, 3.25rem); row-gap: 1.5rem; margin-top: 2rem;
+    }
+    .controls { grid-area: controls; }
+    .result { grid-area: result; }
+    .map { grid-area: map; }
+    .evidence { grid-area: evidence; }
+    .evidence section { display: grid; grid-template-columns: minmax(18rem, 21rem) minmax(0, 1fr); column-gap: clamp(2rem, 4vw, 3.25rem); padding-top: 1.5rem; }
+    .head ul { flex-direction: column; }
+    .evidence dl { margin-top: 0; }
+    .evidence dl div { grid-template-columns: 10rem minmax(0, 1fr); gap: 1rem; }
+  }
+  @media (max-width: 24rem) {
+    .actions button { padding-inline: .6rem; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .replay[data-js] :is(.node, .hop, .wires path) { transition: none; }
+    .actions button:active, .trials button:active, .reset:active { transform: none; }
+  }
+</style>
