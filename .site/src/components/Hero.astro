@@ -2,32 +2,29 @@
 import DefaultHero from "@astrojs/starlight/components/Hero.astro";
 import { Icon } from '@astrojs/starlight/components';
 import { withBase } from '../../scripts/site.mjs';
-import Fabric from './Fabric.astro';
+import Replay from './Replay.astro';
 ---
 {Astro.url.pathname === withBase("/") ? (<section class="intro">
-  <div>
-    <h1 id="_top" data-page-title>Cilium Fabric Lab</h1>
-    <p>Build a GPU data center’s frontend network on one Linux host. Follow a request through Cilium and an EVPN fabric, then see why losing one cable can cause more timeouts than losing an entire switch.</p>
-    <nav aria-label="Get started">
-      <a class="sl-link-button primary" href={withBase('/start/')}>Start the tutorial <Icon name="right-arrow" /></a>
-      <a class="sl-link-button secondary" href={withBase('/start/architecture/')}>Explore the fabric <Icon name="laptop" /></a>
-    </nav>
-  </div>
-  <Fabric />
+  <h1 id="_top" data-page-title>Which cluster answered your request, and why?</h1>
+  <p class="lead">Follow a request through a Kubernetes Gateway and Cilium ClusterMesh. See which backend replied and measure how failures affect new connections.</p>
+  <Replay />
+  <nav aria-label="Get started">
+    <a class="sl-link-button primary" href={withBase('/start/')}>Start the tutorial <Icon name="right-arrow" /></a>
+    <a class="sl-link-button secondary" href={withBase('/start/architecture/')}>Explore the fabric <Icon name="laptop" /></a>
+  </nav>
 </section>) : <DefaultHero />}
 
 <style>
-  .intro { display: grid; align-items: center; gap: 2rem; padding: 2rem 0 1rem; }
-  h1 { color: var(--sl-color-white); font-weight: 600; font-size: clamp(2.1rem, 5vw, 3.45rem); letter-spacing: -.035em; line-height: 1.1; }
-  p { margin-block: 1.4rem 1.9rem; color: var(--sl-color-gray-2); font-size: 1.12rem; line-height: 1.65; max-width: 54ch; }
-  nav { display: flex; gap: .85rem; flex-wrap: wrap; }
-  a { display: inline-flex; align-items: center; gap: .6rem; text-decoration: none; padding: .8rem 1.25rem; font-size: .98rem; }
+  .intro { padding: 1.25rem 0 .5rem; }
+  h1 { color: var(--sl-color-white); font-weight: 600; font-size: clamp(1.85rem, 3.9vw, 2.7rem); letter-spacing: -.035em; line-height: 1.1; }
+  .lead { max-width: 47rem; margin-top: .8rem; color: var(--sl-color-gray-2); font-size: 1.08rem; line-height: 1.55; }
+  nav { display: flex; flex-wrap: wrap; gap: .85rem; margin-top: 2.25rem; }
+  a { display: inline-flex; align-items: center; gap: .6rem; padding: .8rem 1.25rem; font-size: .98rem; text-decoration: none; }
   a :global(svg) { font-size: 1.1rem; }
-  @media(min-width: 52rem) { .intro { grid-template-columns: 1.2fr 1fr; gap: 4%; padding: 2.6rem 0 1.3rem; } }
   @media(max-width: 31rem) {
-    .intro { gap: 1.4rem; padding: .8rem 0 0; }
-    p { font-size: 1rem; margin-block: 1rem 1.35rem; }
+    .intro { padding-top: .5rem; }
+    .lead { font-size: 1rem; }
     nav { gap: .5rem; }
-    nav a.sl-link-button { flex: auto; justify-content: center; padding: .75rem .5rem; gap: .35rem; font-size: .88rem; }
+    nav a.sl-link-button { flex: auto; justify-content: center; gap: .35rem; padding: .75rem .5rem; font-size: .88rem; }
   }
 </style>

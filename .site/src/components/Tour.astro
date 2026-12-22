@@ -2,6 +2,7 @@
 import { clusters, workloads, spines, leaves, nodes } from '../generated/inventory.json';
 import { Icon } from '@astrojs/starlight/components';
 import { withBase } from '../../scripts/site.mjs';
+import Fabric from './Fabric.astro';
 
 const stats = [
   [clusters, 'Kubernetes clusters', '1 hub, ' + workloads + ' workloads'],
@@ -37,6 +38,14 @@ const lessons = [
         </a></li>
       ))}
     </ol>
+  </section>
+  <section aria-labelledby="path-detail">
+    <div>
+      <h2 id="path-detail">Network path detail</h2>
+      <p>Zoom in on one server. c1-cp has a private link to each ToR in rack 1, and both ToRs reach both spines. This drawing is a schematic and replays no recorded run.</p>
+      <a class="more" href={withBase('/labs/link-loss/')}>Compare recorded link failures <Icon name="right-arrow" /></a>
+    </div>
+    <Fabric />
   </section>
   <footer>
     <a href={withBase('/concepts/')}>Networking concepts</a>
