@@ -14,6 +14,7 @@ Open the URL printed by Astro, normally `http://localhost:4321/`. Use `npm run d
 ## Edit the right source
 
 - Write lessons in `src/content/docs/{start,concepts,labs,operations}/`. Use site-relative Markdown links such as `/labs/gateway/`. Components use `withBase()`.
+- Keep the home replay tied to the Gateway excerpt and the measured runs in [Verification Results](../docs/05-verification.md). The HTTP body identifies a cluster. The route table lists possible entry points. The internal Service probes bypass the public Gateway.
 - Edit the reference guides and standalone architecture page in [docs/](../docs/). The sync step refreshes the ignored copies before each dev session and build. Run `npm run sync` to pick up upstream changes during development.
 - The port explorer joins the plan, generated containerlab links and Cilium peers. Update [the plan](../lab/plan.yaml) and run `just lab gen` at the repository root when topology changes.
 - `npm run build` checks rendered links, fragments, images, the search bundle and the standalone diagram. Publish only `dist/`. Keep raw runs, kubeconfigs and bootstrap credentials outside the public directory.

@@ -1,9 +1,13 @@
 <p align="center">
-  <img src="./assets/readme/hero.svg" width="100%" alt="Cilium Fabric Lab emulates a GPU data center frontend on one Linux host. The c1-cp node connects through prv0 and prv1 to two top-of-rack switches, each connected to both spines.">
+  <img src="./assets/readme/request.svg" width="100%" alt="Cilium Fabric Lab. The Gateway at 198.19.1.10 in c1 can reach podinfo in c1 or c2. The recorded response named c1.">
 </p>
 
+**Which cluster answered your request, and why?** Follow a request through
+a Kubernetes Gateway and Cilium ClusterMesh. [Replay a recorded request](https://cilium.restack.tech/)
+in your browser or run three K3s clusters on one Linux host.
+
 <p align="center">
-  <a href="https://cilium.restack.tech/">Interactive tutorial</a> ·
+  <a href="https://cilium.restack.tech/labs/gateway/">Trace the Gateway</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="docs/01-architecture.md">Architecture</a> ·
   <a href="docs/05-verification.md">Experiments</a> ·
@@ -11,20 +15,26 @@
   <a href="docs/README.md">All docs</a>
 </p>
 
-**Cilium Fabric Lab** runs three Kubernetes clusters on an FRR EVPN/VXLAN
-fabric. On one Linux host you can trace a request from an external client
-to a pod, disconnect a switch and see which new connections still work.
+## One Gateway, two possible answers
 
-Each of the seven K3s nodes peers with both top-of-rack (ToR) switches in
-its rack. Cilium advertises routes over BGP. Linux uses equal-cost paths
-(ECMP) across independent links, without MLAG or LACP.
+The [recorded Gateway response](.site/src/content/docs/labs/gateway.md)
+says `served by cluster c1`. On `border1`, four distinct next hops in the
+public VRF lead to the same VIP, `198.19.1.10/32`. They reach Envoy in
+`c1` through two racks. The global `podinfo` Service can also send a
+request to `c2`. The response identifies the serving cluster. The exact
+switch and Pod for that request are unknown.
+
+Try a different path in the [ClusterMesh exercise](https://cilium.restack.tech/labs/mesh/).
+An internal caller in `c1` contacted the Service directly. With every local
+backend unready, [all 30 requests reached `c2`](docs/05-verification.md#clustermesh-and-hub-availability).
+The management cluster `c0` stays outside the mesh.
 
 ## Why did one cable cause more timeouts than a ToR outage?
 
-When all data ports on a ToR go down, servers lose carrier and skip that
-next hop. Pull one cable on a shared segment and the switch's bridge stays
-up. The switch can keep forwarding to the broken link until BGP withdraws
-the route.
+When all data ports on a top-of-rack (ToR) switch go down, servers lose
+carrier and skip that next hop. Pull one cable on a shared segment and
+the switch's bridge stays up. The switch can keep forwarding to the
+broken link until BGP withdraws the route.
 
 <p align="center">
   <img src="./assets/readme/timeouts.svg" width="100%" alt="Gateway timeouts during each fault. All ToR ports down, 1 of 150. One shared-segment cable down, 28 of 200. Only the two spine links down, 54 of 150.">
@@ -104,11 +114,20 @@ validates the platform manifests without a running lab.
   Only edge nodes have public links. The [`training` namespace](docs/06-multi-cluster-guidelines.md#2-what-to-share-across-the-clustermesh)
   uses network policy to restrict traffic even though pod IPs are routable.
 
-**What if a whole cluster stops responding?** With local backends unready,
-the global Service sent all 30 requests to `c2`. Freezing `c2` left
-unreachable backends in the cache. With a 30 s cache TTL, `c1` detected the
-disconnect after 106 s and removed the remote service around 137 s after
-the freeze. See the [comparison with the default TTL](docs/05-verification.md#remote-cluster-outage).
+On the [FRR EVPN/VXLAN fabric](docs/01-architecture.md#fabric), each of
+the seven K3s nodes peers with [both ToRs in its rack](assets/readme/hero.svg).
+Cilium advertises routes over BGP. Linux uses equal-cost paths (ECMP)
+across independent links, without MLAG or LACP.
+
+## What if a whole cluster stops responding?
+
+In a [separate outage experiment](https://cilium.restack.tech/labs/cluster-outage/),
+a Pod on `c1-cp` queried `podinfo.demo.svc:9898` every 200 ms, bypassing
+the public Gateway. During a 180 s freeze of `c2`, 315 of 900 requests
+timed out. In this run, the 30 s cache TTL began when the mesh detected
+the disconnect, 106.45 s after the freeze began. The last failed request
+started at 134.36 s. The remote service disappeared at 136.84 s. From then
+until resume, [all 216 requests reached `c1`](docs/05-verification.md#cache-ttl-comparison-on-2026-12-13).
 
 ## Scope
 
