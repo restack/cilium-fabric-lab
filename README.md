@@ -124,10 +124,12 @@ across independent links, without MLAG or LACP.
 In a [separate outage experiment](https://cilium.restack.tech/labs/cluster-outage/),
 a Pod on `c1-cp` queried `podinfo.demo.svc:9898` every 200 ms, bypassing
 the public Gateway. During a 180 s freeze of `c2`, 315 of 900 requests
-timed out. In this run, the 30 s cache TTL began when the mesh detected
-the disconnect, 106.45 s after the freeze began. The last failed request
-started at 134.36 s. The remote service disappeared at 136.84 s. From then
-until resume, [all 216 requests reached `c1`](docs/05-verification.md#cache-ttl-comparison-on-2026-12-13).
+timed out. The 30 s cache TTL starts when the mesh detects the disconnect.
+In this run, the verifier sampled mesh metrics about every two seconds.
+It first saw the disconnect at 106.45 s and the remote service count drop
+to zero at 136.84 s, measured from the first pause command. The last failed
+request started at 134.36 s. Between observed removal and resume,
+[all 216 requests reached `c1`](docs/05-verification.md#cache-ttl-comparison-on-2026-12-13).
 
 ## Scope
 
