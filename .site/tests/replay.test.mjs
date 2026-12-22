@@ -83,6 +83,13 @@ test('replays that skip the Gateway dim the whole fabric path', () => {
   assert.deepEqual([freeze.marks.c1, freeze.marks.c2, freeze.notes.caller], ['observed', 'down', 'c1-cp']);
 });
 
+test('the two readiness samples keep the response split of the second run', () => {
+  for (const { c1, c2, cite } of records.remove.facts) {
+    assert.equal(c1 + c2, 30);
+    assert.deepEqual(numbers(cite[0][1]).slice(-2).map(Number), [c1, c2]);
+  }
+});
+
 test('Disconnect ToR starts with the cable and switches to the whole ToR', () => {
   const cable = select('tor');
   assert.equal(cable.trial, 'cable');
