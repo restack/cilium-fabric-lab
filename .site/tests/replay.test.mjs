@@ -66,7 +66,7 @@ test('the page opens with no replay and no evidence', () => {
 
 test('the first Send Request shows the recorded Gateway response', () => {
   const shown = view(select('request'));
-  assert.equal(shown.status, 'Send Request replay. served by cluster c1.');
+  assert.equal(shown.status, 'Send Request replay. The response read “served by cluster c1”.');
   assert.deepEqual([shown.marks.vip, shown.marks.c1, shown.marks.c2, shown.marks.caller], ['observed', 'observed', 'possible', 'off']);
   for (const id of ['leaf1a', 'leaf1b', 'leaf2a', 'leaf2b', 'w1', 'w2']) assert.equal(shown.marks[id], 'possible');
 });
@@ -121,6 +121,8 @@ test('Freeze Cluster keeps detection, removal and the last failure apart', () =>
   const detected = seconds('Disconnect first seen');
   const removed = seconds('Removal first seen');
   const lastFailed = seconds('Last failed request started');
+  assert.ok(view(select('freeze')).status.includes(`${removed} s, c1 first reported zero remote Services`));
+  assert.ok(records.freeze.facts.some((fact) => fact.detail === 'Request started 43.34 s after resume'));
   assert.equal((removed - detected).toFixed(2) + ' s', records.freeze.elapsed.detail);
   assert.ok(detected < lastFailed && lastFailed < removed);
 });

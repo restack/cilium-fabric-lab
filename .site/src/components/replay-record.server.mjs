@@ -147,7 +147,7 @@ export const records = {
     facts: [
       fact('Timeouts during pause', '315 of 900, 35.0%', pauseFailed),
       fact('After removal until resume', 'All 216 reached c1', V('All 216 requests after observed removal and before resume reached `c1`.')),
-      fact('First c2 reply after resume', 'Request started at +43.34 s', V('| First request served by `c2` after resume, by start time | 6.97 s | 43.34 s |')),
+      fact('First c2 reply after resume', 'Request started 43.34 s after resume', V('| First request served by `c2` after resume, by start time | 6.97 s | 43.34 s |')),
     ],
     events: [
       fact('Disconnect first seen', '106.45 s', detected),
