@@ -77,7 +77,7 @@ export const replays = [
     action: 'Freeze Cluster',
     hint: 'pause every c2 node',
     path: 'caller on c1-cp → podinfo.demo.svc:9898 → c1 once c2 is removed. The Gateway is not on this path.',
-    headline: 'Remote Service removed at 136.84 s',
+    headline: 'c1 removed the remote Service from its cache at 136.84 s',
     marks: mark({ off: gateway, observed: [...direct, 'svc', 'svc-c1', 'c1'], down: ['svc-c2', 'c2'] }),
     notes: { caller: 'c1-cp', c1: 'replied', c2: 'paused' },
   },

@@ -44,6 +44,11 @@ const lastFailed = V('| Last failed request started after pause | 179.99 s | 134
 const pauseFailed = V('| Failed requests during the 180 s pause | 471/900 (52.3%) | 315/900 (35.0%) |');
 const ttl30 = V('A 30 s TTL took about 137 s');
 
+function httpWindow(failed, total, row) {
+  const succeeded = total - failed;
+  return { failed, total, row, succeeded, percent: (100 * succeeded / total).toFixed(1) };
+}
+
 export const records = {
   request: {
     text: 'Envoy in c1 uses the global podinfo Service. A c1 backend answered this request. The exact switch, proxy and Pod are unknown.',
@@ -93,6 +98,7 @@ export const records = {
   tor: {
     trials: {
       cable: {
+        http: httpWindow(28, 200, cable),
         text: 'leaf2a lost its cable to c1-w2 for 40 s. Its shared bridge stayed up, so route withdrawal could wait for BGP timers. A 9 s hold timer and 15 s graceful restart allow up to 24 s.',
         facts: [
           fact('Before the cut', '0 of 25 failed', cable),
@@ -102,6 +108,7 @@ export const records = {
         ],
       },
       ports: {
+        http: httpWindow(1, 150, ports),
         text: 'Every spine and server port on leaf1a went down for 30 s. The rack nodes lost carrier on those links, and Linux can drop that next hop at once.',
         facts: [
           fact('Before the fault', '0 of 15 failed', ports),
@@ -131,14 +138,19 @@ export const records = {
       ['linkLoss', 'Linux can exclude that next hop immediately.'], V('so route withdrawal can depend on BGP timers')],
   },
   freeze: {
-    text: 'Docker paused all three c2 nodes for 180 s. A Pod on c1-cp kept calling the global Service. The 30 s cache TTL started when Cilium detected the disconnect. From removal until resume, c1 answered all 216 requests.',
-    caption: 'Seconds after the first pause command',
+    text: 'Docker paused all three c2 nodes for 180 s. A Pod on c1-cp kept calling the global Service. The 30 s cache TTL started when Cilium detected the disconnect.',
+    http: httpWindow(315, 900, pauseFailed),
     facts: [
+      fact('Timeouts during pause', '315 of 900, 35.0%', pauseFailed),
+      fact('After removal until resume', 'All 216 reached c1', V('All 216 requests after observed removal and before resume reached `c1`.')),
+      fact('First c2 reply after resume', 'Request started at +43.34 s', V('| First request served by `c2` after resume, by start time | 6.97 s | 43.34 s |')),
+    ],
+    events: [
       fact('Disconnect first seen', '106.45 s', detected),
       fact('Last failed request started', '134.36 s', lastFailed),
-      fact('Removal first seen', '136.84 s, 30.39 s after detection', removed, V('30.39 s after the observed disconnect')),
-      fact('Timed out during the pause', '315 of 900, 35.0%', pauseFailed),
+      fact('Removal first seen', '136.84 s', removed),
     ],
+    elapsed: fact('Time from detection to removal', '30.39 s', V('30.39 s after the observed disconnect')),
     recorded: 'Run `20261213T140057Z-dhud76to`, 2026-12-13',
     evidence: [
       fact('Sampling', 'A new request every 200 ms with a 500 ms timeout. Mesh metrics about every two seconds.', ...rate,
@@ -161,8 +173,11 @@ export const records = {
       ['Freeze a workload cluster', '/labs/cluster-outage/']],
     source: ['verification', '#cache-ttl-comparison-on-2026-12-13'],
     cite: [V('pauses `c2-cp`, `c2-w1` and `c2-w2` with Docker'), pauseFailed, ttl30, removed, V('Every failed request was a timeout.'),
-      V('All 216 requests after observed removal and before resume reached `c1`.'),
       ['outage', 'Cilium starts the remote cache timer when it detects the disconnect.'],
       V('No traffic goes through an edge Gateway in this test.'), V('a pod on `c1-cp`'), V('`podinfo.demo.svc:9898`')],
   },
 };
+
+export function replayRecord(id, trial) {
+  return trial ? records[id].trials[trial] : records[id];
+}
