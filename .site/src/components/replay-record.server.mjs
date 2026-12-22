@@ -49,6 +49,10 @@ function httpWindow(failed, total, row) {
   return { failed, total, row, succeeded, percent: (100 * succeeded / total).toFixed(1) };
 }
 
+function replies(term, c1, c2, row) {
+  return { ...fact(term, `${c1} from c1, ${c2} from c2`, row), c1, c2 };
+}
+
 export const records = {
   request: {
     text: 'Envoy in c1 uses the global podinfo Service. A c1 backend answered this request. The exact switch, proxy and Pod are unknown.',
@@ -71,10 +75,10 @@ export const records = {
     cite: [vip],
   },
   remove: {
-    text: 'The verifier marked all local c1 replicas unready. A temporary Pod in c1 called the global Service directly. All replies came from c2.',
+    text: 'A temporary Pod in c1 called the global Service directly. When the local replicas became unready, only c2 could answer. The verifier restored readiness after the test.',
     facts: [
-      fact('Both clusters healthy', '13 from c1, 17 from c2', healthy),
-      fact('c1 replicas unready', '0 from c1, 30 from c2', unready),
+      replies('Both clusters healthy', 13, 17, healthy),
+      replies('c1 replicas unready', 0, 30, unready),
     ],
     recorded: 'Run `20261213T142055Z-iz1ruK`, 2026-12-13',
     evidence: [

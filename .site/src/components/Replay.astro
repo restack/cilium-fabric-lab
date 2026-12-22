@@ -52,7 +52,7 @@ const x = (i: number) => ((i + .5) / columns) * 100;
             <div data-trial-for={r.trials ? t.id : undefined} hidden={i > 0}>
               <p class="headline" set:html={rich(t.headline)} />
               <p class="text">{text}</p>
-              <dl class="facts">
+              {r.id !== 'remove' && <dl class="facts">
                 {http && (
                   <div>
                     <dt>HTTP success during {r.id === 'freeze' ? 'pause' : 'fault'}</dt>
@@ -60,7 +60,7 @@ const x = (i: number) => ((i + .5) / columns) * 100;
                   </div>
                 )}
                 {facts.map((f: Fact) => <div><dt>{f.term}</dt><dd set:html={rich(f.detail)} /></div>)}
-              </dl>
+              </dl>}
             </div>
           );
         })}
@@ -152,6 +152,20 @@ const x = (i: number) => ((i + .5) / columns) * 100;
       <li data-key="down">Injected fault</li>
       <li data-key="off">Outside this path</li>
     </ul>
+    <section class="comparison" data-for="remove" hidden aria-labelledby="comparison-title">
+      <h2 id="comparison-title">Replies by cluster</h2>
+      <dl>
+        {records.remove.facts.map(({ term, detail, c1, c2 }) => (
+          <div>
+            <dt>{term}</dt>
+            <dd>{detail}</dd>
+            <dd class="share" aria-hidden="true">
+              <span style={`flex:${c1}`}></span><span style={`flex:${c2}`}></span>
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </section>
     <section class="timeline" data-for="freeze" hidden aria-labelledby="timeline-title">
       <h2 id="timeline-title">Time since the first pause command</h2>
       <ol>
@@ -306,8 +320,19 @@ const x = (i: number) => ((i + .5) / columns) * 100;
 
   .map { container-type: inline-size; }
   .replay:is([data-show="freeze"], [data-show="remove"]) :is(.gateway, [data-key="possible"], [data-key="off"]) { display: none; }
-  .timeline { margin-top: 1.5rem; border-top: 1px solid var(--sl-color-hairline); padding-top: 1.25rem; }
-  .timeline h2 { color: var(--sl-color-white); font-size: 1rem; font-weight: 600; line-height: 1.4; }
+  .map section { margin-top: 1.5rem; border-top: 1px solid var(--sl-color-hairline); padding-top: 1.25rem; }
+  .map h2 { color: var(--sl-color-white); font-size: 1rem; font-weight: 600; line-height: 1.4; }
+  .comparison dl div {
+    display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem 1rem; align-items: baseline;
+    margin-top: 1rem; font-size: .93rem; color: var(--sl-color-gray-2);
+  }
+  .comparison dd { color: var(--sl-color-white); font: 500 .88rem var(--sl-font-mono); }
+  @container (max-width: 24rem) {
+    .comparison dt { width: 100%; }
+  }
+  .share { display: flex; width: 100%; height: .5rem; border-radius: 2px; overflow: hidden; margin-top: .25rem; }
+  .share span:first-child { background: var(--sl-color-blue); }
+  .share span:last-child { background: var(--sl-color-text-accent); }
   .timeline ol { list-style: none; padding: 0; margin: 1rem 0; }
   .timeline li {
     position: relative; display: grid; grid-template-columns: 8ch 1fr; column-gap: 1.25rem; align-items: baseline;
