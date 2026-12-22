@@ -3,20 +3,21 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { root } from '../scripts/site.mjs';
 import { initial, labels, links, nodes, pick, replays, select, view } from '../src/components/replay.mjs';
-import { diagram, records, sources } from '../src/components/replay-record.server.mjs';
+import { diagram, records, replayRecord, sources } from '../src/components/replay-record.server.mjs';
 
 const flat = (text) => text.replace(/\s+/g, ' ');
 const texts = Object.fromEntries(Object.entries(sources).map(([key, file]) => [key, readFileSync(root + file, 'utf8')]));
 const standaloneNumberOrIP = /(?<![\w.])\d+(?:\.\d+)*(?!\w)/g;
 const numbers = (text) => text.match(standaloneNumberOrIP) ?? [];
 const shows = (replay) => replay.trials ?? [replay];
-const record = (replay, shown) => records[replay.id].trials?.[shown.id] ?? records[replay.id];
+const record = (replay, shown) => replayRecord(replay.id, replay.trials && shown.id);
+const factsFor = (rec) => rec.events ? [...rec.facts, ...rec.events, rec.elapsed] : rec.facts;
 
 test('every quote still appears in its source', () => {
   const cites = [...diagram];
   for (const replay of replays) {
     const rec = records[replay.id];
-    for (const shown of shows(replay)) cites.push(...record(replay, shown).facts.flatMap((f) => f.cite));
+    for (const shown of shows(replay)) cites.push(...factsFor(record(replay, shown)).flatMap((f) => f.cite));
     cites.push(...rec.evidence.flatMap((f) => f.cite), ...rec.cite);
     if (rec.excerpt) assert.ok(texts[rec.excerpt.src].includes(rec.excerpt.lines.join('\n')), replay.id + ' excerpt');
   }
@@ -38,7 +39,7 @@ test('every figure on the page comes from a quoted source', () => {
   for (const n of [labels.client, ...labels.tors.map((t) => String(t.rack))]) assert.ok(fixed.has(n), n);
   for (const replay of replays) {
     const rec = records[replay.id];
-    const facts = shows(replay).flatMap((shown) => record(replay, shown).facts);
+    const facts = shows(replay).flatMap((shown) => factsFor(record(replay, shown)));
     const cited = new Set([...facts, ...rec.evidence].flatMap((f) => f.cite).concat(rec.cite).flatMap(([, q]) => numbers(q)));
     const words = [replay.action, replay.hint, replay.path, rec.recorded, ...rec.evidence.flatMap((f) => [f.term, f.detail])];
     for (const shown of shows(replay)) {
@@ -95,12 +96,25 @@ test('Disconnect ToR starts with the cable and switches to the whole ToR', () =>
   assert.throws(() => pick(select('request'), 'ports'), /Unknown trial/);
 });
 
+test('HTTP success uses the fault window for each experiment', () => {
+  for (const [sample, label, rate] of [
+    [records.tor.trials.cable.http, 'Cable, Gateway', '86.0'],
+    [records.tor.trials.ports.http, 'ToR, Gateway', '99.3'],
+    [records.freeze.http, 'Failed requests during the 180 s pause', '65.0'],
+  ]) {
+    const { row: [source, row], failed, total, succeeded, percent } = sample;
+    assert.ok(texts[source].includes(row) && row.includes(label) && row.includes(`${failed}/${total}`), row);
+    assert.equal(succeeded + failed, total);
+    assert.equal(percent, rate);
+  }
+});
+
 test('Freeze Cluster keeps detection, removal and the last failure apart', () => {
-  const seconds = (term) => Number(records.freeze.facts.find((f) => f.term === term).detail.match(/[\d.]+/)[0]);
+  const seconds = (term) => parseFloat(records.freeze.events.find((f) => f.term === term).detail);
   const detected = seconds('Disconnect first seen');
   const removed = seconds('Removal first seen');
   const lastFailed = seconds('Last failed request started');
-  assert.equal(Math.round((detected + 30.39) * 100) / 100, removed);
+  assert.equal((removed - detected).toFixed(2) + ' s', records.freeze.elapsed.detail);
   assert.ok(detected < lastFailed && lastFailed < removed);
 });
 
